@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Document page shadow -->
+    <path
+        android:fillColor="#0D111C"
+        android:pathData="M34,27h30l14,14v43c0,2.8 -2.2,5 -5,5H34c-2.8,0 -5,-2.2 -5,-5V32C29,29.2 31.2,27 34,27z" />
+    <!-- Crisp warm paper page -->
+    <path
+        android:fillColor="#FFFDF7"
+        android:pathData="M32,24h30l14,14v44c0,2.8 -2.2,5 -5,5H32c-2.8,0 -5,-2.2 -5,-5V29C27,26.2 29.2,24 32,24z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#D8DFEF"
+        android:pathData="M62,24v10c0,2.2 1.8,4 4,4h10L62,24z" />
+    <!-- Bright yellow highlighter band -->
+    <path
+        android:fillColor="#FFE047"
+        android:pathData="M33,47h36c1.7,0 3,1.3 3,3v4c0,1.7 -1.3,3 -3,3H33c-1.7,0 -3,-1.3 -3,-3v-4C30,48.3 31.3,47 33,47z" />
+    <!-- Soft cyan highlighter band -->
+    <path
+        android:fillColor="#40C4FF"
+        android:pathData="M33,61h24c1.7,0 3,1.3 3,3v4c0,1.7 -1.3,3 -3,3H33c-1.7,0 -3,-1.3 -3,-3v-4C30,62.3 31.3,61 33,61z" />
+    <!-- Subtle text lines -->
+    <path
+        android:fillColor="#33415C"
+        android:pathData="M34,37h22v2.5H34zM34,51h32v2.2H34zM34,65h20v2.2H34zM34,75h30v2.2H34z" />
+    <!-- Sun / Lumen badge in bottom-right -->
+    <path
+        android:fillColor="#FFB300"
+        android:pathData="M74,73m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
+    <path
+        android:fillColor="#FFF8E1"
+        android:pathData="M74,66.5l1.7,4.8 4.8,1.7 -4.8,1.7 -1.7,4.8 -1.7,-4.8 -4.8,-1.7 4.8,-1.7z" />
+</vector>

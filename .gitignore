@@ -1,0 +1,37 @@
+# Release binaries (upload these via GitHub Releases, not git history)
+release-assets/
+*.apk
+*.aab
+*.exe
+*.zip
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.jks
+*.keystore
+
+# Desktop / Node / Electron
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/dist-app/
+desktop/.vite/
+desktop/*.lnk
+
+# Credentials & local user data
+*.dat
+*.enc
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

@@ -1,0 +1,508 @@
+package com.lumenpdf.reader.data
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
+import com.lumenpdf.reader.model.AnnotationStroke
+import com.lumenpdf.reader.model.PdfBookmark
+import com.lumenpdf.reader.model.PdfCollection
+import com.lumenpdf.reader.model.PdfDocumentRecord
+import com.lumenpdf.reader.model.ReadingStatsSummary
+import com.lumenpdf.reader.model.StickyNote
+import com.lumenpdf.reader.pdf.AnnotationGeometry
+import com.lumenpdf.reader.pdf.SamplePdfGenerator
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+
+class LumenRepository(
+  private val context: Context,
+  private val db: LumenDatabaseHelper,
+) {
+
+  private val _documents = MutableStateFlow<List<PdfDocumentRecord>>(emptyList())
+  val documents: StateFlow<List<PdfDocumentRecord>> = _documents.asStateFlow()
+
+  private val _collections = MutableStateFlow<List<PdfCollection>>(emptyList())
+  val collections: StateFlow<List<PdfCollection>> = _collections.asStateFlow()
+
+  private val _readingStats = MutableStateFlow(ReadingStatsSummary())
+  val readingStats: StateFlow<ReadingStatsSummary> = _readingStats.asStateFlow()
+
+  private val thumbnailDir: File
+    get() = File(context.filesDir, "thumbnails").apply { mkdirs() }
+
+  private val localPdfDir: File
+    get() = File(context.filesDir, "pdfs").apply { mkdirs() }
+
+  suspend fun refreshLibrary() = withContext(Dispatchers.IO) {
+    _collections.value = db.getAllCollections()
+    _documents.value = db.getAllDocuments()
+    _readingStats.value = db.getReadingStats()
+  }
+
+  suspend fun ensureWelcomeGuideIfEmpty() = withContext(Dispatchers.IO) {
+    val existing = db.getAllDocuments()
+    if (existing.isNotEmpty()) {
+      _collections.value = db.getAllCollections()
+      _documents.value = existing
+      _readingStats.value = db.getReadingStats()
+      return@withContext
+    }
+    createWelcomeGuideDocument()
+    refreshLibrary()
+  }
+
+  suspend fun createWelcomeGuideDocument(): PdfDocumentRecord = withContext(Dispatchers.IO) {
+    val file = SamplePdfGenerator.createWelcomeGuidePdf(context)
+    val uriString = Uri.fromFile(file).toString()
+    db.findDocumentByUri(uriString)?.let { existing ->
+      refreshLibrary()
+      return@withContext existing
+    }
+    val id = UUID.randomUUID().toString()
+    val now = System.currentTimeMillis()
+    val pageCount = inspectAndSaveThumbnail(id, localFile = file, uri = null)
+    val doc = PdfDocumentRecord(
+      id = id,
+      title = "Guía rápida de LumenPDF 2.0",
+      sourceUri = uriString,
+      localCopyPath = file.absolutePath,
+      collectionId = null,
+      pageCount = pageCount,
+      currentPage = 0,
+      fileSizeBytes = file.length(),
+      isFavorite = true,
+      addedAt = now,
+      lastOpenedAt = now,
+    )
+    db.insertDocument(doc)
+    refreshLibrary()
+    doc
+  }
+
+  fun getThumbnailFile(documentId: String): File = File(thumbnailDir, "$documentId.jpg")
+
+  suspend fun getDocumentById(documentId: String): PdfDocumentRecord? = withContext(Dispatchers.IO) {
+    db.getDocumentById(documentId)
+  }
+
+  suspend fun importPdfUri(
+    uri: Uri,
+    collectionId: String? = null,
+    forceLocalCopy: Boolean = false,
+  ): Result<PdfDocumentRecord> = withContext(Dispatchers.IO) {
+    runCatching {
+      val uriString = uri.toString()
+      db.findDocumentByUri(uriString)?.let { existing ->
+        return@runCatching existing
+      }
+
+      var hasPersistableGrant = false
+      if (!forceLocalCopy && uri.scheme == "content") {
+        hasPersistableGrant = runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+          true
+        }.getOrDefault(false)
+      }
+
+      val (displayName, reportedSize) = queryUriMetadata(uri)
+      val id = UUID.randomUUID().toString()
+
+      var localCopyFile: File? = null
+      if (!hasPersistableGrant || forceLocalCopy || uri.scheme != "content") {
+        val dest = File(localPdfDir, "$id.pdf")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+          FileOutputStream(dest).use { output ->
+            input.copyTo(output, bufferSize = 32 * 1024)
+          }
+        } ?: throw IllegalStateException("No se pudo leer el archivo PDF seleccionado.")
+        localCopyFile = dest
+      }
+
+      val pageCount = inspectAndSaveThumbnail(
+        documentId = id,
+        localFile = localCopyFile,
+        uri = if (localCopyFile == null) uri else null,
+      )
+      if (pageCount <= 0) {
+        localCopyFile?.delete()
+        throw IllegalStateException("El archivo seleccionado no es un PDF válido o está protegido con contraseña.")
+      }
+
+      val now = System.currentTimeMillis()
+      val cleanTitle = displayName
+        .removeSuffix(".pdf")
+        .removeSuffix(".PDF")
+        .trim()
+        .ifEmpty { "Documento PDF" }
+
+      val record = PdfDocumentRecord(
+        id = id,
+        title = cleanTitle,
+        sourceUri = uriString,
+        localCopyPath = localCopyFile?.absolutePath,
+        collectionId = collectionId,
+        pageCount = pageCount,
+        currentPage = 0,
+        fileSizeBytes = localCopyFile?.length() ?: reportedSize,
+        isFavorite = false,
+        addedAt = now,
+        lastOpenedAt = now,
+      )
+      db.insertDocument(record)
+      refreshLibrary()
+      record
+    }
+  }
+
+  suspend fun importMultipleUris(
+    uris: List<Uri>,
+    collectionId: String? = null,
+  ): Int = withContext(Dispatchers.IO) {
+    var imported = 0
+    for (uri in uris) {
+      if (importPdfUri(uri, collectionId = collectionId).isSuccess) {
+        imported++
+      }
+    }
+    refreshLibrary()
+    imported
+  }
+
+  suspend fun importFolderTree(
+    treeUri: Uri,
+    collectionId: String? = null,
+  ): Int = withContext(Dispatchers.IO) {
+    runCatching {
+      context.contentResolver.takePersistableUriPermission(
+        treeUri,
+        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+      )
+    }
+    val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext 0
+    val pdfUris = mutableListOf<Uri>()
+    collectPdfFiles(root, pdfUris, maxFiles = 200)
+    var imported = 0
+    for (uri in pdfUris) {
+      val exists = db.findDocumentByUri(uri.toString()) != null
+      if (!exists && importPdfUri(uri, collectionId = collectionId).isSuccess) {
+        imported++
+      }
+    }
+    refreshLibrary()
+    imported
+  }
+
+  private fun collectPdfFiles(dir: DocumentFile, out: MutableList<Uri>, maxFiles: Int) {
+    if (out.size >= maxFiles) return
+    val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+    for (child in children) {
+      if (out.size >= maxFiles) return
+      if (child.isDirectory) {
+        collectPdfFiles(child, out, maxFiles)
+      } else {
+        val name = child.name.orEmpty()
+        val mime = child.type.orEmpty()
+        if (mime.equals("application/pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)) {
+          out.add(child.uri)
+        }
+      }
+    }
+  }
+
+  private fun queryUriMetadata(uri: Uri): Pair<String, Long> {
+    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Documento"
+    var size = 0L
+    runCatching {
+      context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+          if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+        }
+      }
+    }
+    return name to size
+  }
+
+  private fun inspectAndSaveThumbnail(
+    documentId: String,
+    localFile: File?,
+    uri: Uri?,
+  ): Int {
+    val pfd: ParcelFileDescriptor = try {
+      when {
+        localFile != null -> ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        uri != null -> context.contentResolver.openFileDescriptor(uri, "r")
+        else -> null
+      } ?: return 0
+    } catch (_: Throwable) {
+      return 0
+    }
+
+    return pfd.use { descriptor ->
+      runCatching {
+        PdfRenderer(descriptor).use { renderer ->
+          val count = renderer.pageCount
+          if (count > 0) {
+            renderer.openPage(0).use { page ->
+              val thumbW = 320
+              val aspect = if (page.width > 0) page.height.toFloat() / page.width.toFloat() else 1.414f
+              val thumbH = (thumbW * aspect).toInt().coerceIn(180, 520)
+              val bmp = Bitmap.createBitmap(thumbW, thumbH, Bitmap.Config.ARGB_8888)
+              try {
+                Canvas(bmp).drawColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                FileOutputStream(getThumbnailFile(documentId)).use { out ->
+                  bmp.compress(Bitmap.CompressFormat.JPEG, 84, out)
+                }
+              } finally {
+                bmp.recycle()
+              }
+            }
+          }
+          count
+        }
+      }.getOrDefault(0)
+    }
+  }
+
+  // --- Document management & Reading Time ---
+
+  suspend fun updateProgress(documentId: String, currentPage: Int, pageCount: Int) =
+    withContext(Dispatchers.IO) {
+      db.updateDocumentProgress(documentId, currentPage, pageCount, System.currentTimeMillis())
+      refreshLibrary()
+    }
+
+  suspend fun recordReadingSeconds(documentId: String, deltaSeconds: Long) =
+    withContext(Dispatchers.IO) {
+      if (deltaSeconds <= 0L) return@withContext
+      db.addReadingSeconds(documentId, AnnotationGeometry.todayDayKey(), deltaSeconds)
+      _readingStats.value = db.getReadingStats()
+    }
+
+  suspend fun renameDocument(documentId: String, newTitle: String) = withContext(Dispatchers.IO) {
+    val trimmed = newTitle.trim()
+    if (trimmed.isNotEmpty()) {
+      db.updateDocumentTitle(documentId, trimmed)
+      refreshLibrary()
+    }
+  }
+
+  suspend fun toggleFavorite(documentId: String, favorite: Boolean) = withContext(Dispatchers.IO) {
+    db.updateDocumentFavorite(documentId, favorite)
+    refreshLibrary()
+  }
+
+  suspend fun assignCollection(documentId: String, collectionId: String?) = withContext(Dispatchers.IO) {
+    db.updateDocumentCollection(documentId, collectionId)
+    refreshLibrary()
+  }
+
+  suspend fun deleteDocument(document: PdfDocumentRecord) = withContext(Dispatchers.IO) {
+    db.deleteDocument(document.id)
+    getThumbnailFile(document.id).delete()
+    document.localCopyPath?.let { path ->
+      runCatching { File(path).delete() }
+    }
+    refreshLibrary()
+  }
+
+  // --- Collections ---
+
+  suspend fun createCollection(name: String, colorArgb: Int): PdfCollection = withContext(Dispatchers.IO) {
+    val col = PdfCollection(
+      id = UUID.randomUUID().toString(),
+      name = name.trim().ifEmpty { "Colección" },
+      colorArgb = colorArgb,
+      createdAt = System.currentTimeMillis(),
+    )
+    db.upsertCollection(col)
+    refreshLibrary()
+    col
+  }
+
+  suspend fun deleteCollection(collectionId: String) = withContext(Dispatchers.IO) {
+    db.deleteCollection(collectionId)
+    refreshLibrary()
+  }
+
+  // --- Annotations, Notes, Bookmarks ---
+
+  suspend fun loadStrokes(documentId: String): Map<Int, List<AnnotationStroke>> =
+    withContext(Dispatchers.IO) { db.getStrokesForDocument(documentId) }
+
+  suspend fun saveStroke(stroke: AnnotationStroke) = withContext(Dispatchers.IO) {
+    db.insertStroke(stroke)
+  }
+
+  suspend fun deleteStroke(strokeId: String) = withContext(Dispatchers.IO) {
+    db.deleteStroke(strokeId)
+  }
+
+  suspend fun clearPageStrokes(documentId: String, pageIndex: Int) = withContext(Dispatchers.IO) {
+    db.deleteStrokesForPage(documentId, pageIndex)
+  }
+
+  suspend fun loadNotes(documentId: String): Map<Int, List<StickyNote>> =
+    withContext(Dispatchers.IO) { db.getNotesForDocument(documentId) }
+
+  suspend fun saveNote(note: StickyNote) = withContext(Dispatchers.IO) {
+    db.upsertNote(note)
+  }
+
+  suspend fun deleteNote(noteId: String) = withContext(Dispatchers.IO) {
+    db.deleteNote(noteId)
+  }
+
+  suspend fun loadBookmarks(documentId: String): List<PdfBookmark> =
+    withContext(Dispatchers.IO) { db.getBookmarksForDocument(documentId) }
+
+  suspend fun saveBookmark(bookmark: PdfBookmark) = withContext(Dispatchers.IO) {
+    db.upsertBookmark(bookmark)
+  }
+
+  suspend fun updateBookmarkLabel(documentId: String, pageIndex: Int, newLabel: String) =
+    withContext(Dispatchers.IO) {
+      val trimmed = newLabel.trim()
+      if (trimmed.isNotEmpty()) {
+        db.updateBookmarkLabel(documentId, pageIndex, trimmed)
+      }
+    }
+
+  suspend fun deleteBookmark(documentId: String, pageIndex: Int) = withContext(Dispatchers.IO) {
+    db.deleteBookmark(documentId, pageIndex)
+  }
+
+  // --- Backup & Restore ---
+
+  suspend fun exportBackupToUri(destinationUri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val payload = BackupSerializer.buildPayload(
+        collections = db.getAllCollections(),
+        documents = db.getAllDocuments(),
+        strokes = db.getAllStrokes(),
+        notes = db.getAllNotes(),
+        bookmarks = db.getAllBookmarks(),
+        readingDays = db.getAllReadingDays(),
+      )
+      val encoded = BackupSerializer.encode(payload)
+      context.contentResolver.openOutputStream(destinationUri)?.use { out ->
+        out.write(encoded.toByteArray(Charsets.UTF_8))
+      } ?: throw IllegalStateException("No se pudo abrir el archivo de destino.")
+    }
+  }
+
+  suspend fun importBackupFromUri(sourceUri: Uri): Result<BackupRestoreResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val raw = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+        input.bufferedReader(Charsets.UTF_8).readText()
+      } ?: throw IllegalStateException("No se pudo leer el archivo de respaldo.")
+      val payload = BackupSerializer.decode(raw)
+      val result = BackupSerializer.restoreIntoDatabase(db, payload)
+      refreshLibrary()
+      result
+    }
+  }
+
+  data class DriveSyncOutcome(
+    val displayName: String,
+    val annotationsMerged: Int,
+    val bookmarksMerged: Int,
+    val wroteBackToCloud: Boolean,
+  )
+
+  suspend fun syncBidirectionallyWithUri(syncUri: Uri): Result<DriveSyncOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      // Request persistent read + write access so 1-tap sync keeps working across app restarts
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(
+          syncUri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+      }.onFailure {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            syncUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+      }
+
+      val (displayName, _) = queryUriMetadata(syncUri)
+
+      // 1. Pull & merge remote changes if file already has content
+      var mergedAnnotations = 0
+      var mergedBookmarks = 0
+      val existingRaw = runCatching {
+        context.contentResolver.openInputStream(syncUri)?.use { input ->
+          input.bufferedReader(Charsets.UTF_8).readText()
+        }
+      }.getOrNull()?.trim()
+
+      if (!existingRaw.isNullOrEmpty() && existingRaw.startsWith("{")) {
+        runCatching {
+          val remotePayload = BackupSerializer.decode(existingRaw)
+          val restored = BackupSerializer.restoreIntoDatabase(db, remotePayload)
+          mergedAnnotations = restored.annotationsRestored
+          mergedBookmarks = restored.bookmarksRestored
+        }
+      }
+
+      // 2. Push freshly merged state back to Google Drive / SAF file
+      val mergedPayload = BackupSerializer.buildPayload(
+        collections = db.getAllCollections(),
+        documents = db.getAllDocuments(),
+        strokes = db.getAllStrokes(),
+        notes = db.getAllNotes(),
+        bookmarks = db.getAllBookmarks(),
+        readingDays = db.getAllReadingDays(),
+      )
+      val encoded = BackupSerializer.encode(mergedPayload)
+
+      val wroteBack = runCatching {
+        val stream = runCatching { context.contentResolver.openOutputStream(syncUri, "wt") }.getOrNull()
+          ?: context.contentResolver.openOutputStream(syncUri, "w")
+          ?: context.contentResolver.openOutputStream(syncUri)
+        if (stream != null) {
+          stream.use { out -> out.write(encoded.toByteArray(Charsets.UTF_8)) }
+          true
+        } else {
+          false
+        }
+      }.getOrDefault(false)
+
+      refreshLibrary()
+      DriveSyncOutcome(
+        displayName = displayName.ifBlank { "lumen_sync.json" },
+        annotationsMerged = mergedAnnotations,
+        bookmarksMerged = mergedBookmarks,
+        wroteBackToCloud = wroteBack,
+      )
+    }
+  }
+}

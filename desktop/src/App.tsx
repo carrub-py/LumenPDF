@@ -1,0 +1,1006 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BookOpen, CheckCircle2, Cloud, FileText, Keyboard, RefreshCw, Upload, Wrench, X } from 'lucide-react';
+import {
+  AnnotationStroke,
+  ComfortProfile,
+  DEFAULT_PREFERENCES,
+  DEFAULT_SYNC_CONFIG,
+  EMPTY_DB_STATE,
+  LumenBackupPayload,
+  LumenDatabaseState,
+  PdfDocumentRecord,
+  ReaderPreferences,
+  StickyNote,
+  SyncConfig,
+} from './types/lumen';
+import {
+  buildRedmiPadCompatibleBackup,
+  todayDayKey,
+} from './utils/geometry';
+import { mergeBidirectionalSync } from './utils/syncEngine';
+import { generateCoverThumbnail, loadPdfDocument } from './pdf/pdfjsEngine';
+import { generateWelcomeGuidePdfBytes } from './pdf/pdfExportAndTools';
+import { LibraryView } from './components/LibraryView';
+import { ReaderPane } from './components/ReaderPane';
+import { PomodoroControl } from './components/PomodoroControl';
+import { PdfToolboxModal } from './components/PdfToolboxModal';
+import { DriveSyncModal } from './components/DriveSyncModal';
+
+export const App: React.FC = () => {
+  const [db, setDb] = useState<LumenDatabaseState>(EMPTY_DB_STATE);
+  const [ready, setReady] = useState(false);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [activeTab, setActiveTab] = useState<'LIBRARY' | string>('LIBRARY');
+  const [splitDocId, setSplitDocId] = useState<string | null>(null);
+  const [showToolbox, setShowToolbox] = useState(false);
+  const [showDriveSync, setShowDriveSync] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const dbRef = useRef<LumenDatabaseState>(EMPTY_DB_STATE);
+  const syncInProgressRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const autoSyncTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute(
+      'data-app-theme',
+      db.preferences.appDarkMode ? 'dark' : 'light',
+    );
+  }, [db.preferences.appDarkMode]);
+
+  const persistState = useCallback((next: LumenDatabaseState) => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      window.lumenApi.saveState(next);
+    }, 220);
+  }, []);
+
+  const updateDb = useCallback(
+    (updater: (prev: LumenDatabaseState) => LumenDatabaseState) => {
+      setDb((prev) => {
+        const next = updater(prev);
+        dbRef.current = next;
+        persistState(next);
+        return next;
+      });
+    },
+    [persistState],
+  );
+
+  const importFilesIntoLibrary = useCallback(
+    async (
+      files: Array<{ filePath: string; title: string; fileSizeBytes: number }>,
+      collectionId: string | null = null,
+      openFirst = false,
+      silent = false,
+    ): Promise<number> => {
+      if (files.length === 0) return 0;
+      let firstDocId: string | null = null;
+      let addedCount = 0;
+
+      for (const f of files) {
+        const existing = dbRef.current.documents.find(
+          (d) =>
+            d.filePath.toLowerCase() === f.filePath.toLowerCase() ||
+            d.title.trim().toLowerCase() === f.title.trim().toLowerCase(),
+        );
+        if (existing) {
+          if (!firstDocId) firstDocId = existing.id;
+          continue;
+        }
+        try {
+          const bytes = await window.lumenApi.readPdfBytes(f.filePath);
+          const doc = await loadPdfDocument(bytes);
+          const pageCount = doc.numPages;
+          const thumb = await generateCoverThumbnail(doc);
+          doc.destroy();
+
+          const id = crypto.randomUUID();
+          if (thumb) await window.lumenApi.saveThumbnail(id, thumb);
+          const now = Date.now();
+          const record: PdfDocumentRecord = {
+            id,
+            title: f.title,
+            filePath: f.filePath,
+            sourceUri: f.filePath,
+            collectionId,
+            pageCount,
+            currentPage: 0,
+            fileSizeBytes: f.fileSizeBytes,
+            isFavorite: false,
+            addedAt: now,
+            lastOpenedAt: now,
+            totalReadSeconds: 0,
+          };
+          updateDb((prev) => ({
+            ...prev,
+            documents: [record, ...prev.documents],
+          }));
+          if (!firstDocId) firstDocId = id;
+          addedCount++;
+        } catch {
+          // Skip invalid or encrypted PDFs cleanly
+        }
+      }
+
+      if (!silent && addedCount > 0) {
+        notify(
+          addedCount === 1
+            ? 'PDF agregado a tu biblioteca'
+            : `Se agregaron ${addedCount} PDFs a tu biblioteca`,
+        );
+      }
+      if (openFirst && firstDocId) {
+        setOpenTabIds((prev) => (prev.includes(firstDocId!) ? prev : [...prev, firstDocId!]));
+        setActiveTab(firstDocId);
+      }
+      return addedCount;
+    },
+    [updateDb, notify],
+  );
+
+  // Bidirectional Cloud / Google Drive Sync Runner
+  const runCloudSync = useCallback(
+    async (overrideConfig?: Partial<SyncConfig>, silent = false) => {
+      if (syncInProgressRef.current) return;
+      const cfg: SyncConfig = {
+        ...DEFAULT_SYNC_CONFIG,
+        ...(dbRef.current.syncConfig || {}),
+        ...(overrideConfig || {}),
+      };
+      if (cfg.mode === 'NONE') return;
+
+      syncInProgressRef.current = true;
+      setIsSyncing(true);
+      try {
+        if (cfg.mode === 'FOLDER' && cfg.folderPath) {
+          const { remoteJson, discoveredPdfs } = await window.lumenApi.readSyncFolder(cfg.folderPath);
+          const importedCount = await importFilesIntoLibrary(discoveredPdfs, null, false, true);
+
+          let mergedAnnotations = 0;
+          if (remoteJson) {
+            try {
+              const remotePayload = JSON.parse(remoteJson) as LumenBackupPayload;
+              const merged = mergeBidirectionalSync(dbRef.current, remotePayload);
+              mergedAnnotations = merged.annotationsAddedOrUpdated;
+              dbRef.current = merged.nextState;
+              setDb(merged.nextState);
+              persistState(merged.nextState);
+            } catch {
+              // Ignore malformed remote file and overwrite with clean local backup
+            }
+          }
+
+          const outPayload = buildRedmiPadCompatibleBackup(dbRef.current);
+          const pdfsToMirror = cfg.syncPdfsInFolder
+            ? dbRef.current.documents
+                .filter((d) => d.id !== 'lumen-welcome-guide-v2')
+                .map((d) => d.filePath)
+            : [];
+          const { mirroredCount } = await window.lumenApi.writeSyncFolder(
+            cfg.folderPath,
+            JSON.stringify(outPayload),
+            pdfsToMirror,
+          );
+
+          const summary = [
+            importedCount > 0 ? `+${importedCount} PDFs` : null,
+            mirroredCount > 0 ? `${mirroredCount} subidos` : null,
+            mergedAnnotations > 0 ? `+${mergedAnnotations} marcas` : null,
+          ]
+            .filter(Boolean)
+            .join(', ') || 'Todo al día';
+
+          updateDb((prev) => ({
+            ...prev,
+            syncConfig: {
+              ...DEFAULT_SYNC_CONFIG,
+              ...(prev.syncConfig || {}),
+              ...overrideConfig,
+              lastSyncedAt: Date.now(),
+              lastSyncSummary: summary,
+            },
+          }));
+          if (!silent) notify(`Carpeta sincronizada (${summary})`);
+        } else if (cfg.mode === 'GOOGLE_DRIVE_API') {
+          const existingTitlesLower = dbRef.current.documents.map((d) => d.title.trim().toLowerCase());
+          const { remoteJson, downloadedPdfs } = await window.lumenApi.googleDrivePull(
+            cfg.googleDriveFolderName || 'LumenPDF Sync',
+            existingTitlesLower,
+          );
+          const importedCount = await importFilesIntoLibrary(downloadedPdfs, null, false, true);
+
+          let mergedAnnotations = 0;
+          if (remoteJson) {
+            try {
+              const remotePayload = JSON.parse(remoteJson) as LumenBackupPayload;
+              const merged = mergeBidirectionalSync(dbRef.current, remotePayload);
+              mergedAnnotations = merged.annotationsAddedOrUpdated;
+              dbRef.current = merged.nextState;
+              setDb(merged.nextState);
+              persistState(merged.nextState);
+            } catch {
+              // Ignore malformed remote file
+            }
+          }
+
+          const outPayload = buildRedmiPadCompatibleBackup(dbRef.current);
+          const pdfsToUpload = cfg.syncPdfsInFolder
+            ? dbRef.current.documents
+                .filter((d) => d.id !== 'lumen-welcome-guide-v2')
+                .map((d) => d.filePath)
+            : [];
+          const { uploadedPdfCount } = await window.lumenApi.googleDrivePush(
+            cfg.googleDriveFolderName || 'LumenPDF Sync',
+            JSON.stringify(outPayload),
+            pdfsToUpload,
+          );
+
+          const summary = [
+            importedCount > 0 ? `+${importedCount} PDFs descargados` : null,
+            uploadedPdfCount > 0 ? `${uploadedPdfCount} PDFs subidos` : null,
+            mergedAnnotations > 0 ? `+${mergedAnnotations} marcas` : null,
+          ]
+            .filter(Boolean)
+            .join(', ') || 'Todo al día';
+
+          updateDb((prev) => ({
+            ...prev,
+            syncConfig: {
+              ...DEFAULT_SYNC_CONFIG,
+              ...(prev.syncConfig || {}),
+              ...overrideConfig,
+              lastSyncedAt: Date.now(),
+              lastSyncSummary: summary,
+            },
+          }));
+          if (!silent) notify(`Google Drive sincronizado (${summary})`);
+        }
+      } catch (err) {
+        if (!silent) notify(`Error al sincronizar: ${(err as Error).message}`);
+      } finally {
+        syncInProgressRef.current = false;
+        setIsSyncing(false);
+      }
+    },
+    [importFilesIntoLibrary, persistState, updateDb, notify],
+  );
+
+  // Schedule debounced auto-sync after edits when autoSyncEnabled is ON
+  const scheduleAutoSync = useCallback(() => {
+    const cfg = dbRef.current.syncConfig;
+    if (!cfg || cfg.mode === 'NONE' || !cfg.autoSyncEnabled) return;
+    if (autoSyncTimerRef.current) window.clearTimeout(autoSyncTimerRef.current);
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      runCloudSync(undefined, true);
+    }, 3800);
+  }, [runCloudSync]);
+
+  const updateDbAndSync = useCallback(
+    (updater: (prev: LumenDatabaseState) => LumenDatabaseState) => {
+      updateDb(updater);
+      scheduleAutoSync();
+    },
+    [updateDb, scheduleAutoSync],
+  );
+
+  const createWelcomeGuide = useCallback(
+    async (openAfter = false) => {
+      const id = 'lumen-welcome-guide-v2';
+      const bytes = await generateWelcomeGuidePdfBytes();
+      const saved = await window.lumenApi.saveManagedPdf(id, bytes);
+      const pdfDoc = await loadPdfDocument(bytes);
+      const thumb = await generateCoverThumbnail(pdfDoc);
+      const pageCount = pdfDoc.numPages;
+      pdfDoc.destroy();
+      if (thumb) await window.lumenApi.saveThumbnail(id, thumb);
+
+      const now = Date.now();
+      const record: PdfDocumentRecord = {
+        id,
+        title: 'Guía rápida de LumenPDF Desktop 2.0',
+        filePath: saved.filePath,
+        sourceUri: saved.filePath,
+        collectionId: null,
+        pageCount,
+        currentPage: 0,
+        fileSizeBytes: saved.fileSizeBytes,
+        isFavorite: true,
+        addedAt: now,
+        lastOpenedAt: now,
+        totalReadSeconds: 0,
+      };
+      updateDb((prev) => {
+        if (prev.documents.some((d) => d.id === id)) return prev;
+        return { ...prev, documents: [record, ...prev.documents] };
+      });
+      if (openAfter) {
+        setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        setActiveTab(id);
+      }
+    },
+    [updateDb],
+  );
+
+  // Initial load + welcome guide + folder watcher + startup sync
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const loaded = await window.lumenApi.loadState();
+      if (!active) return;
+      const merged: LumenDatabaseState = loaded
+        ? {
+            ...EMPTY_DB_STATE,
+            ...loaded,
+            preferences: { ...DEFAULT_PREFERENCES, ...(loaded.preferences || {}) },
+            syncConfig: { ...DEFAULT_SYNC_CONFIG, ...(loaded.syncConfig || {}) },
+          }
+        : EMPTY_DB_STATE;
+      dbRef.current = merged;
+      setDb(merged);
+      setReady(true);
+
+      if (merged.documents.length === 0) {
+        await createWelcomeGuide(false);
+      }
+
+      const pending = await window.lumenApi.getPendingLaunchFiles();
+      if (pending.length > 0) {
+        await importFilesIntoLibrary(pending, null, true);
+      }
+
+      const sc = merged.syncConfig;
+      if (sc?.mode === 'FOLDER' && sc.folderPath) {
+        await window.lumenApi.watchSyncFolder(sc.folderPath);
+        if (sc.autoSyncEnabled) runCloudSync(sc, true);
+      } else if (sc?.mode === 'GOOGLE_DRIVE_API' && sc.autoSyncEnabled) {
+        runCloudSync(sc, true);
+      }
+    })();
+
+    const unsubExt = window.lumenApi.onExternalPdfs((files) => {
+      if (files.length > 0) importFilesIntoLibrary(files, null, true);
+    });
+    const unsubWatch = window.lumenApi.onSyncFolderChanged(() => {
+      runCloudSync(undefined, true);
+    });
+
+    return () => {
+      active = false;
+      unsubExt();
+      unsubWatch();
+    };
+  }, []);
+
+  // Periodic background poll for Google Drive API mode every 4 minutes
+  useEffect(() => {
+    const sc = db.syncConfig;
+    if (!sc || sc.mode !== 'GOOGLE_DRIVE_API' || !sc.autoSyncEnabled) return;
+    const id = window.setInterval(() => {
+      runCloudSync(undefined, true);
+    }, 4 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [db.syncConfig?.mode, db.syncConfig?.autoSyncEnabled, runCloudSync]);
+
+  // Track active reading seconds every 15s while a PDF tab is open
+  useEffect(() => {
+    if (activeTab === 'LIBRARY') return;
+    const id = window.setInterval(() => {
+      const day = todayDayKey();
+      updateDb((prev) => ({
+        ...prev,
+        documents: prev.documents.map((d) =>
+          d.id === activeTab ? { ...d, totalReadSeconds: (d.totalReadSeconds || 0) + 15 } : d,
+        ),
+        readingDays: {
+          ...prev.readingDays,
+          [day]: (prev.readingDays[day] || 0) + 15,
+        },
+      }));
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [activeTab, updateDb]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.ctrlKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        window.lumenApi.pickPdfs().then((picked) => importFilesIntoLibrary(picked, null, picked.length === 1));
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && activeTab !== 'LIBRARY') {
+        e.preventDefault();
+        closeTab(activeTab);
+      } else if (e.key === 'F1' || (e.shiftKey && e.key === '?')) {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, importFilesIntoLibrary]);
+
+  const openDocumentTab = useCallback((docId: string) => {
+    setOpenTabIds((prev) => (prev.includes(docId) ? prev : [...prev, docId]));
+    setActiveTab(docId);
+  }, []);
+
+  const closeTab = useCallback(
+    (docId: string) => {
+      setOpenTabIds((prev) => {
+        const next = prev.filter((id) => id !== docId);
+        if (activeTab === docId) {
+          setActiveTab(next[next.length - 1] || 'LIBRARY');
+        }
+        return next;
+      });
+      if (splitDocId === docId) setSplitDocId(null);
+    },
+    [activeTab, splitDocId],
+  );
+
+  const updatePreferences = useCallback(
+    (patch: Partial<ReaderPreferences>) => {
+      updateDb((prev) => ({
+        ...prev,
+        preferences: { ...prev.preferences, ...patch },
+      }));
+    },
+    [updateDb],
+  );
+
+  const updateSyncConfig = useCallback(
+    (patch: Partial<SyncConfig>) => {
+      updateDb((prev) => ({
+        ...prev,
+        syncConfig: {
+          ...DEFAULT_SYNC_CONFIG,
+          ...(prev.syncConfig || {}),
+          ...patch,
+        },
+      }));
+    },
+    [updateDb],
+  );
+
+  const applyComfortProfile = useCallback(
+    (profile: ComfortProfile) => {
+      const patch: Partial<ReaderPreferences> =
+        profile === 'DAY'
+          ? { brightness: 0.96, warmFilterAlpha: 0, extraDimAlpha: 0, readingTheme: 'NORMAL' }
+          : profile === 'WARM'
+            ? { brightness: 0.85, warmFilterAlpha: 0.16, extraDimAlpha: 0, readingTheme: 'SEPIA' }
+            : profile === 'NIGHT'
+              ? { brightness: 0.65, warmFilterAlpha: 0.18, extraDimAlpha: 0.22, readingTheme: 'NIGHT' }
+              : {
+                  brightness: 0.92,
+                  warmFilterAlpha: 0.06,
+                  extraDimAlpha: 0,
+                  readingTheme: 'LOW_CONTRAST',
+                  cropMarginsEnabled: true,
+                };
+      updatePreferences(patch);
+      notify(`Perfil "${profile === 'DAY' ? 'Día' : profile === 'WARM' ? 'Cálida' : profile === 'NIGHT' ? 'Noche' : 'Estudio'}" activado`);
+    },
+    [updatePreferences, notify],
+  );
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingFiles(false);
+    const droppedPaths = Array.from(e.dataTransfer.files)
+      .map((f) => window.lumenApi.getPathForDroppedFile(f))
+      .filter((p) => p && p.toLowerCase().endsWith('.pdf'));
+    if (droppedPaths.length === 0) return;
+    const infos = await window.lumenApi.inspectFiles(droppedPaths);
+    await importFilesIntoLibrary(infos, null, true);
+    scheduleAutoSync();
+  };
+
+  const handleExportBackup = async () => {
+    const payload = buildRedmiPadCompatibleBackup(db);
+    const json = JSON.stringify(payload);
+    const saved = await window.lumenApi.saveTextDialog(
+      `LumenPDF_respaldo_${todayDayKey()}.json`,
+      json,
+      'json',
+    );
+    if (saved) notify('Respaldo JSON guardado (compatible con tu Redmi Pad)');
+  };
+
+  const handleImportBackup = async () => {
+    const raw = await window.lumenApi.openJsonBackup();
+    if (!raw) return;
+    try {
+      const payload = JSON.parse(raw) as LumenBackupPayload;
+      const merged = mergeBidirectionalSync(db, payload);
+      dbRef.current = merged.nextState;
+      setDb(merged.nextState);
+      persistState(merged.nextState);
+      notify(
+        `Restaurado: ${merged.annotationsAddedOrUpdated} marcas/notas, ${merged.bookmarksMerged} marcadores y ${merged.collectionsMerged} colecciones`,
+      );
+    } catch {
+      notify('El archivo seleccionado no es un respaldo JSON válido de LumenPDF.');
+    }
+  };
+
+  const activeDoc = activeTab !== 'LIBRARY' ? db.documents.find((d) => d.id === activeTab) || null : null;
+  const splitDoc = splitDocId ? db.documents.find((d) => d.id === splitDocId) || null : null;
+  const syncConfig = db.syncConfig || DEFAULT_SYNC_CONFIG;
+  const brightnessDimAlpha = Math.max(0, Math.min(0.75, (1 - db.preferences.brightness) * 0.82));
+
+  if (!ready) {
+    return (
+      <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ color: 'var(--text-muted)' }}>Iniciando LumenPDF Desktop...</div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="app-shell"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFiles(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingFiles(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Top Multi-Tab Strip + Direct Drive Sync + Toolbox + Pomodoro */}
+      <header className="tab-strip">
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'LIBRARY' ? 'active' : ''}`}
+          onClick={() => setActiveTab('LIBRARY')}
+        >
+          <BookOpen size={15} color="var(--primary)" />
+          <span>Biblioteca</span>
+        </button>
+
+        <div className="tabs-scroll">
+          {openTabIds.map((docId) => {
+            const doc = db.documents.find((d) => d.id === docId);
+            if (!doc) return null;
+            const isCur = activeTab === docId;
+            return (
+              <div
+                key={docId}
+                className={`tab-btn ${isCur ? 'active' : ''}`}
+                onClick={() => setActiveTab(docId)}
+              >
+                <FileText size={13} color={isCur ? 'var(--primary)' : undefined} style={{ flexShrink: 0 }} />
+                <span className="tab-title">{doc.title}</span>
+                <button
+                  type="button"
+                  className="tab-close"
+                  title="Cerrar pestaña (Ctrl+W)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(docId);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Direct Google Drive Sync Status Button */}
+        <button
+          type="button"
+          className="btn"
+          style={{
+            height: 32,
+            padding: '0 10px',
+            fontSize: 12.5,
+            borderColor: syncConfig.mode !== 'NONE' ? 'rgba(76, 217, 140, 0.45)' : undefined,
+          }}
+          title="Sincronización con Google Drive / Nube / Redmi Pad"
+          onClick={() => setShowDriveSync(true)}
+        >
+          {isSyncing ? (
+            <>
+              <RefreshCw size={14} color="var(--primary)" /> Sync...
+            </>
+          ) : syncConfig.mode !== 'NONE' ? (
+            <>
+              <CheckCircle2 size={14} color="var(--success)" /> Drive ✓
+            </>
+          ) : (
+            <>
+              <Cloud size={14} color="var(--primary)" /> Drive
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className="btn"
+          style={{ height: 32, padding: '0 10px', fontSize: 12.5 }}
+          title="Unir, dividir, rotar PDFs o convertir imágenes a PDF"
+          onClick={() => setShowToolbox(true)}
+        >
+          <Wrench size={14} /> Herramientas
+        </button>
+
+        <PomodoroControl onNotify={notify} />
+
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 32, height: 32 }}
+          title="Atajos de teclado (F1)"
+          onClick={() => setShowShortcuts(true)}
+        >
+          <Keyboard size={16} />
+        </button>
+      </header>
+
+      {/* Main Workspace */}
+      {activeTab === 'LIBRARY' || !activeDoc ? (
+        <LibraryView
+          db={db}
+          onOpenDocument={openDocumentTab}
+          onImportPdfs={async (colId) => {
+            const picked = await window.lumenApi.pickPdfs();
+            await importFilesIntoLibrary(picked, colId, picked.length === 1);
+            scheduleAutoSync();
+          }}
+          onImportFolder={async (colId) => {
+            const picked = await window.lumenApi.pickFolder();
+            await importFilesIntoLibrary(picked, colId, false);
+            scheduleAutoSync();
+          }}
+          onCreateSampleGuide={() => createWelcomeGuide(true)}
+          onToggleFavorite={(docId) =>
+            updateDbAndSync((prev) => ({
+              ...prev,
+              documents: prev.documents.map((d) => (d.id === docId ? { ...d, isFavorite: !d.isFavorite } : d)),
+            }))
+          }
+          onRenameDocument={(docId, title) =>
+            updateDbAndSync((prev) => ({
+              ...prev,
+              documents: prev.documents.map((d) => (d.id === docId ? { ...d, title } : d)),
+            }))
+          }
+          onAssignCollection={(docId, collectionId) =>
+            updateDbAndSync((prev) => ({
+              ...prev,
+              documents: prev.documents.map((d) => (d.id === docId ? { ...d, collectionId } : d)),
+            }))
+          }
+          onDeleteDocument={async (doc) => {
+            closeTab(doc.id);
+            await window.lumenApi.deleteManagedAssets(doc.id, doc.filePath);
+            updateDbAndSync((prev) => ({
+              ...prev,
+              documents: prev.documents.filter((d) => d.id !== doc.id),
+              strokes: prev.strokes.filter((s) => s.documentId !== doc.id),
+              notes: prev.notes.filter((n) => n.documentId !== doc.id),
+              bookmarks: prev.bookmarks.filter((b) => b.documentId !== doc.id),
+            }));
+            notify(`Quitado de la biblioteca: ${doc.title}`);
+          }}
+          onCreateCollection={(name, colorArgb) =>
+            updateDbAndSync((prev) => ({
+              ...prev,
+              collections: [
+                ...prev.collections,
+                { id: crypto.randomUUID(), name, colorArgb, createdAt: Date.now() },
+              ],
+            }))
+          }
+          onDeleteCollection={(collectionId) =>
+            updateDbAndSync((prev) => ({
+              ...prev,
+              collections: prev.collections.filter((c) => c.id !== collectionId),
+              documents: prev.documents.map((d) =>
+                d.collectionId === collectionId ? { ...d, collectionId: null } : d,
+              ),
+            }))
+          }
+          onToggleAppTheme={() => updatePreferences({ appDarkMode: !db.preferences.appDarkMode })}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+          onOpenToolbox={() => setShowToolbox(true)}
+        />
+      ) : (
+        <div className="reader-panes">
+          <ReaderPane
+            key={`primary-${activeDoc.id}`}
+            documentRecord={activeDoc}
+            isPrimaryPane={true}
+            isSplitActive={splitDoc !== null}
+            preferences={db.preferences}
+            strokes={db.strokes.filter((s) => s.documentId === activeDoc.id)}
+            notes={db.notes.filter((n) => n.documentId === activeDoc.id)}
+            bookmarks={db.bookmarks.filter((b) => b.documentId === activeDoc.id)}
+            onUpdatePreferences={updatePreferences}
+            onApplyProfile={applyComfortProfile}
+            onUpdateProgress={(docId, currentPage, pageCount) =>
+              updateDbAndSync((prev) => ({
+                ...prev,
+                documents: prev.documents.map((d) =>
+                  d.id === docId
+                    ? { ...d, currentPage, pageCount: pageCount || d.pageCount, lastOpenedAt: Date.now() }
+                    : d,
+                ),
+              }))
+            }
+            onAddStroke={(stroke: AnnotationStroke) =>
+              updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }))
+            }
+            onRemoveStroke={(strokeId: string) =>
+              updateDbAndSync((prev) => ({ ...prev, strokes: prev.strokes.filter((s) => s.id !== strokeId) }))
+            }
+            onClearPageStrokes={(docId: string, pageIndex: number) =>
+              updateDbAndSync((prev) => ({
+                ...prev,
+                strokes: prev.strokes.filter((s) => !(s.documentId === docId && s.pageIndex === pageIndex)),
+              }))
+            }
+            onRestoreStrokes={(restored: AnnotationStroke[]) =>
+              updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, ...restored] }))
+            }
+            onSaveNote={(note: StickyNote) =>
+              updateDbAndSync((prev) => ({
+                ...prev,
+                notes: [...prev.notes.filter((n) => n.id !== note.id), note],
+              }))
+            }
+            onDeleteNote={(noteId: string) =>
+              updateDbAndSync((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }))
+            }
+            onToggleBookmark={(docId, pageIndex) =>
+              updateDbAndSync((prev) => {
+                const exists = prev.bookmarks.some((b) => b.documentId === docId && b.pageIndex === pageIndex);
+                if (exists) {
+                  notify(`Marcador quitado de página ${pageIndex + 1}`);
+                  return {
+                    ...prev,
+                    bookmarks: prev.bookmarks.filter(
+                      (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
+                    ),
+                  };
+                }
+                notify(`Página ${pageIndex + 1} guardada en marcadores`);
+                return {
+                  ...prev,
+                  bookmarks: [
+                    ...prev.bookmarks,
+                    {
+                      id: crypto.randomUUID(),
+                      documentId: docId,
+                      pageIndex,
+                      label: `Página ${pageIndex + 1}`,
+                      createdAt: Date.now(),
+                    },
+                  ],
+                };
+              })
+            }
+            onRenameBookmark={(docId, pageIndex, label) =>
+              updateDbAndSync((prev) => ({
+                ...prev,
+                bookmarks: prev.bookmarks.map((b) =>
+                  b.documentId === docId && b.pageIndex === pageIndex ? { ...b, label } : b,
+                ),
+              }))
+            }
+            onDeleteBookmark={(docId, pageIndex) =>
+              updateDbAndSync((prev) => ({
+                ...prev,
+                bookmarks: prev.bookmarks.filter(
+                  (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
+                ),
+              }))
+            }
+            onToggleSplitView={() => {
+              if (splitDocId) {
+                setSplitDocId(null);
+              } else {
+                const other = openTabIds.find((id) => id !== activeDoc.id) || activeDoc.id;
+                setSplitDocId(other);
+              }
+            }}
+            onNotify={notify}
+          />
+
+          {splitDoc && (
+            <ReaderPane
+              key={`split-${splitDoc.id}`}
+              documentRecord={splitDoc}
+              isPrimaryPane={false}
+              isSplitActive={true}
+              preferences={db.preferences}
+              strokes={db.strokes.filter((s) => s.documentId === splitDoc.id)}
+              notes={db.notes.filter((n) => n.documentId === splitDoc.id)}
+              bookmarks={db.bookmarks.filter((b) => b.documentId === splitDoc.id)}
+              onUpdatePreferences={updatePreferences}
+              onApplyProfile={applyComfortProfile}
+              onUpdateProgress={(docId, currentPage, pageCount) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === docId
+                      ? { ...d, currentPage, pageCount: pageCount || d.pageCount, lastOpenedAt: Date.now() }
+                      : d,
+                  ),
+                }))
+              }
+              onAddStroke={(stroke) => updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }))}
+              onRemoveStroke={(strokeId) =>
+                updateDbAndSync((prev) => ({ ...prev, strokes: prev.strokes.filter((s) => s.id !== strokeId) }))
+              }
+              onClearPageStrokes={(docId, pageIndex) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  strokes: prev.strokes.filter((s) => !(s.documentId === docId && s.pageIndex === pageIndex)),
+                }))
+              }
+              onRestoreStrokes={(restored) =>
+                updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, ...restored] }))
+              }
+              onSaveNote={(note) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  notes: [...prev.notes.filter((n) => n.id !== note.id), note],
+                }))
+              }
+              onDeleteNote={(noteId) =>
+                updateDbAndSync((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }))
+              }
+              onToggleBookmark={(docId, pageIndex) =>
+                updateDbAndSync((prev) => {
+                  const exists = prev.bookmarks.some((b) => b.documentId === docId && b.pageIndex === pageIndex);
+                  return {
+                    ...prev,
+                    bookmarks: exists
+                      ? prev.bookmarks.filter((b) => !(b.documentId === docId && b.pageIndex === pageIndex))
+                      : [
+                          ...prev.bookmarks,
+                          {
+                            id: crypto.randomUUID(),
+                            documentId: docId,
+                            pageIndex,
+                            label: `Página ${pageIndex + 1}`,
+                            createdAt: Date.now(),
+                          },
+                        ],
+                  };
+                })
+              }
+              onRenameBookmark={(docId, pageIndex, label) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  bookmarks: prev.bookmarks.map((b) =>
+                    b.documentId === docId && b.pageIndex === pageIndex ? { ...b, label } : b,
+                  ),
+                }))
+              }
+              onDeleteBookmark={(docId, pageIndex) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  bookmarks: prev.bookmarks.filter(
+                    (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
+                  ),
+                }))
+              }
+              onCloseSplitPane={() => setSplitDocId(null)}
+              onNotify={notify}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Google Drive & Cloud Sync Hub Modal */}
+      {showDriveSync && (
+        <DriveSyncModal
+          syncConfig={syncConfig}
+          isSyncing={isSyncing}
+          onUpdateSyncConfig={updateSyncConfig}
+          onRunSyncNow={(override) => runCloudSync(override, false)}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+          onNotify={notify}
+          onClose={() => setShowDriveSync(false)}
+        />
+      )}
+
+      {/* PDF Toolbox Modal */}
+      {showToolbox && (
+        <PdfToolboxModal
+          libraryDocs={db.documents}
+          onClose={() => setShowToolbox(false)}
+          onImportCreatedPdf={async (filePath, title, fileSizeBytes) => {
+            await importFilesIntoLibrary([{ filePath, title, fileSizeBytes }], null, true);
+            scheduleAutoSync();
+          }}
+          onNotify={notify}
+        />
+      )}
+
+      {/* Keyboard Shortcuts Modal */}
+      {showShortcuts && (
+        <div className="modal-backdrop" onClick={() => setShowShortcuts(false)}>
+          <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Atajos de teclado de LumenPDF PC</h3>
+              <button type="button" className="icon-btn" onClick={() => setShowShortcuts(false)}>
+                <X size={17} />
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 18px', fontSize: 13 }}>
+              {[
+                ['Ctrl + O', 'Importar PDFs'],
+                ['Ctrl + F', 'Buscar texto en el PDF'],
+                ['Ctrl + W', 'Cerrar pestaña actual'],
+                ['Ctrl + Rueda', 'Zoom fluido'],
+                ['Ctrl + + / - / 0', 'Acercar / Alejar / 100%'],
+                ['Ctrl + Z / Y', 'Deshacer / Rehacer marca'],
+                ['1 al 7', 'Cambiar color al instante'],
+                ['V', 'Seleccionar y copiar texto'],
+                ['H / S', 'Resaltador libre / Línea recta'],
+                ['U / R', 'Subrayar / Recuadro'],
+                ['P / E / N', 'Lápiz / Borrador / Nota'],
+                ['B / F11', 'Marcador / Pantalla completa'],
+              ].map(([keys, desc]) => (
+                <div key={keys} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 0', borderBottom: '1px solid var(--border)' }}>
+                  <code style={{ color: 'var(--primary)', fontWeight: 700 }}>{keys}</code>
+                  <span style={{ color: 'var(--text-muted)', textAlign: 'right' }}>{desc}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Drag & Drop Visual Overlay */}
+      {isDraggingFiles && (
+        <div className="drop-overlay">
+          <Upload size={52} color="var(--primary)" />
+          <div style={{ fontSize: 20, fontWeight: 700 }}>Soltá tus archivos PDF para abrirlos en LumenPDF</div>
+        </div>
+      )}
+
+      {/* Eye-Care Non-Interactive Overlays */}
+      {db.preferences.warmFilterAlpha > 0.01 && (
+        <div
+          className="comfort-overlay-layer"
+          style={{ background: `rgba(255, 140, 0, ${db.preferences.warmFilterAlpha})` }}
+        />
+      )}
+      {brightnessDimAlpha + db.preferences.extraDimAlpha > 0.01 && (
+        <div
+          className="comfort-overlay-layer"
+          style={{
+            background: `rgba(0, 0, 0, ${Math.min(0.84, brightnessDimAlpha + db.preferences.extraDimAlpha)})`,
+          }}
+        />
+      )}
+
+      {toast && <div className="toast-banner">{toast}</div>}
+    </div>
+  );
+};
