@@ -78,6 +78,7 @@ fun PdfPageView(
   dimension: PageDimension?,
   zoomScale: Float,
   marginCropScale: Float,
+  rotationDegrees: Int = 0,
   readingTheme: ReadingTheme,
   isAnnotationMode: Boolean,
   activeTool: AnnotationTool,
@@ -95,12 +96,14 @@ fun PdfPageView(
   var resolvedDim by remember(pageIndex, dimension) {
     mutableStateOf(dimension ?: PageDimension(595, 842))
   }
-  var pageBitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
+  val normRotation = AnnotationGeometry.normalizeRotationDegrees(rotationDegrees)
+  var pageBitmap by remember(pageIndex, normRotation) { mutableStateOf<Bitmap?>(null) }
 
   val activePoints = remember(pageIndex) { mutableStateListOf<NormalizedPoint>() }
 
   val latestIsAnnotating by rememberUpdatedState(isAnnotationMode)
   val latestTool by rememberUpdatedState(activeTool)
+  val latestRotation by rememberUpdatedState(normRotation)
   val latestOnCommit by rememberUpdatedState(onCommitStroke)
   val latestOnErase by rememberUpdatedState(onEraseAt)
   val latestOnTapNote by rememberUpdatedState(onTapNewNote)
@@ -111,7 +114,8 @@ fun PdfPageView(
     }
   }
 
-  val aspectRatio = resolvedDim.aspectRatio.coerceIn(0.45f, 2.2f)
+  val baseAspect = resolvedDim.aspectRatio.coerceIn(0.45f, 2.2f)
+  val aspectRatio = if (normRotation % 180 != 0) (1f / baseAspect).coerceIn(0.45f, 2.2f) else baseAspect
   val colorFilter = remember(readingTheme) { PdfColorFilters.forTheme(readingTheme) }
   val placeholderBg = PdfColorFilters.pagePlaceholderColor(readingTheme)
   val effectiveCrop = marginCropScale.coerceIn(1f, 1.45f)
@@ -132,8 +136,8 @@ fun PdfPageView(
       AnnotationGeometry.computeRenderWidth(widthPx, zoomScale * effectiveCrop)
     }
 
-    LaunchedEffect(engine, pageIndex, renderWidthPx) {
-      val bmp = engine.renderPage(pageIndex, renderWidthPx)
+    LaunchedEffect(engine, pageIndex, renderWidthPx, normRotation) {
+      val bmp = engine.renderPage(pageIndex, renderWidthPx, normRotation)
       if (bmp != null && !bmp.isRecycled) {
         pageBitmap = bmp
       }
@@ -183,7 +187,8 @@ fun PdfPageView(
                   if (!change.pressed) {
                     if (!movedTooMuch) {
                       change.consume()
-                      latestOnTapNote(startPt.x, startPt.y)
+                      val canonical = AnnotationGeometry.rotatePointViewToPage(startPt, latestRotation)
+                      latestOnTapNote(canonical.x, canonical.y)
                     }
                     break
                   }
@@ -192,7 +197,8 @@ fun PdfPageView(
               }
 
               if (tool == AnnotationTool.ERASER) {
-                latestOnErase(startPt.x, startPt.y)
+                val canonical = AnnotationGeometry.rotatePointViewToPage(startPt, latestRotation)
+                latestOnErase(canonical.x, canonical.y)
               } else {
                 activePoints.clear()
                 activePoints.add(startPt)
@@ -215,7 +221,10 @@ fun PdfPageView(
                 if (change.pressed) {
                   change.consume()
                   when (tool) {
-                    AnnotationTool.ERASER -> latestOnErase(pt.x, pt.y)
+                    AnnotationTool.ERASER -> {
+                      val canonical = AnnotationGeometry.rotatePointViewToPage(pt, latestRotation)
+                      latestOnErase(canonical.x, canonical.y)
+                    }
                     AnnotationTool.HIGHLIGHTER_STRAIGHT,
                     AnnotationTool.UNDERLINE_STRAIGHT,
                     -> {
@@ -233,7 +242,13 @@ fun PdfPageView(
                 } else {
                   change.consume()
                   if (!cancelledByMultiTouch && tool != AnnotationTool.ERASER && activePoints.isNotEmpty()) {
-                    latestOnCommit(activePoints.toList())
+                    val rot = latestRotation
+                    val canonicalList = if (rot == 0) {
+                      activePoints.toList()
+                    } else {
+                      activePoints.map { AnnotationGeometry.rotatePointViewToPage(it, rot) }
+                    }
+                    latestOnCommit(canonicalList)
                   }
                   activePoints.clear()
                   break
@@ -252,8 +267,13 @@ fun PdfPageView(
         }
 
         for (stroke in strokes) {
+          val viewPts = if (normRotation == 0) {
+            stroke.points
+          } else {
+            stroke.points.map { AnnotationGeometry.rotatePointPageToView(it, normRotation) }
+          }
           drawStrokeItem(
-            points = stroke.points,
+            points = viewPts,
             tool = stroke.tool,
             color = Color(stroke.colorArgb),
             widthNormalized = stroke.widthNormalized,
@@ -281,8 +301,12 @@ fun PdfPageView(
       notes.forEach { note ->
         val pinSizeDp = 30.dp
         val halfPinPx = with(density) { (pinSizeDp / 2).toPx() }
-        val xOffset = (note.normX * widthPx - halfPinPx).roundToInt()
-        val yOffset = (note.normY * heightPx - halfPinPx).roundToInt()
+        val viewPos = AnnotationGeometry.rotatePointPageToView(
+          NormalizedPoint(note.normX, note.normY),
+          normRotation,
+        )
+        val xOffset = (viewPos.x * widthPx - halfPinPx).roundToInt()
+        val yOffset = (viewPos.y * heightPx - halfPinPx).roundToInt()
 
         Surface(
           shape = CircleShape,

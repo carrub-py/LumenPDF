@@ -18,7 +18,7 @@ import {
   todayDayKey,
 } from './utils/geometry';
 import { mergeBidirectionalSync } from './utils/syncEngine';
-import { generateCoverThumbnail, loadPdfDocument } from './pdf/pdfjsEngine';
+import { generateCoverThumbnail, isPdfPasswordError, loadPdfDocument } from './pdf/pdfjsEngine';
 import { generateWelcomeGuidePdfBytes } from './pdf/pdfExportAndTools';
 import { LibraryView } from './components/LibraryView';
 import { ReaderPane } from './components/ReaderPane';
@@ -132,8 +132,31 @@ export const App: React.FC = () => {
           }));
           if (!firstDocId) firstDocId = id;
           addedCount++;
-        } catch {
-          // Skip invalid or encrypted PDFs cleanly
+        } catch (err) {
+          if (isPdfPasswordError(err)) {
+            const id = crypto.randomUUID();
+            const now = Date.now();
+            const record: PdfDocumentRecord = {
+              id,
+              title: f.title,
+              filePath: f.filePath,
+              sourceUri: f.filePath,
+              collectionId,
+              pageCount: 0,
+              currentPage: 0,
+              fileSizeBytes: f.fileSizeBytes,
+              isFavorite: false,
+              addedAt: now,
+              lastOpenedAt: now,
+              totalReadSeconds: 0,
+            };
+            updateDb((prev) => ({
+              ...prev,
+              documents: [record, ...prev.documents],
+            }));
+            if (!firstDocId) firstDocId = id;
+            addedCount++;
+          }
         }
       }
 
@@ -312,7 +335,7 @@ export const App: React.FC = () => {
       const now = Date.now();
       const record: PdfDocumentRecord = {
         id,
-        title: 'Guía rápida de LumenPDF Desktop 2.0',
+        title: 'Guía rápida de LumenPDF Desktop 2.3',
         filePath: saved.filePath,
         sourceUri: saved.filePath,
         collectionId: null,
@@ -415,7 +438,7 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [activeTab, updateDb]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (including Ctrl+Tab / Ctrl+1..9 tab switching)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -426,6 +449,22 @@ export const App: React.FC = () => {
       } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && activeTab !== 'LIBRARY') {
         e.preventDefault();
         closeTab(activeTab);
+      } else if (e.ctrlKey && e.key === 'Tab') {
+        e.preventDefault();
+        const allTabs: Array<'LIBRARY' | string> = ['LIBRARY', ...openTabIds];
+        if (allTabs.length > 1) {
+          const curIdx = allTabs.indexOf(activeTab);
+          const delta = e.shiftKey ? -1 : 1;
+          const next = allTabs[(curIdx + delta + allTabs.length) % allTabs.length];
+          setActiveTab(next);
+        }
+      } else if (e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        const allTabs: Array<'LIBRARY' | string> = ['LIBRARY', ...openTabIds];
+        if (idx < allTabs.length) {
+          e.preventDefault();
+          setActiveTab(allTabs[idx]);
+        }
       } else if (e.key === 'F1' || (e.shiftKey && e.key === '?')) {
         e.preventDefault();
         setShowShortcuts((v) => !v);
@@ -433,7 +472,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, importFilesIntoLibrary]);
+  }, [activeTab, openTabIds, importFilesIntoLibrary]);
 
   const openDocumentTab = useCallback((docId: string) => {
     setOpenTabIds((prev) => (prev.includes(docId) ? prev : [...prev, docId]));
@@ -520,7 +559,7 @@ export const App: React.FC = () => {
       json,
       'json',
     );
-    if (saved) notify('Respaldo JSON guardado (compatible con tu Redmi Pad)');
+    if (saved) notify('Respaldo JSON guardado (compatible con LumenPDF Android)');
   };
 
   const handleImportBackup = async () => {
@@ -615,7 +654,7 @@ export const App: React.FC = () => {
             fontSize: 12.5,
             borderColor: syncConfig.mode !== 'NONE' ? 'rgba(76, 217, 140, 0.45)' : undefined,
           }}
-          title="Sincronización con Google Drive / Nube / Redmi Pad"
+          title="Sincronización con Google Drive / Nube / Android"
           onClick={() => setShowDriveSync(true)}
         >
           {isSyncing ? (
@@ -954,10 +993,13 @@ export const App: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 18px', fontSize: 13 }}>
               {[
                 ['Ctrl + O', 'Importar PDFs'],
-                ['Ctrl + F', 'Buscar texto en el PDF'],
+                ['Ctrl + F', 'Buscar texto con resaltado'],
+                ['Ctrl + P', 'Imprimir PDF (con marcas)'],
+                ['Ctrl + Tab / 1..9', 'Cambiar entre pestañas'],
                 ['Ctrl + W', 'Cerrar pestaña actual'],
                 ['Ctrl + Rueda', 'Zoom fluido'],
                 ['Ctrl + + / - / 0', 'Acercar / Alejar / 100%'],
+                ['W / Shift + R', 'Ajustar al ancho / Rotar 90°'],
                 ['Ctrl + Z / Y', 'Deshacer / Rehacer marca'],
                 ['1 al 7', 'Cambiar color al instante'],
                 ['V', 'Seleccionar y copiar texto'],

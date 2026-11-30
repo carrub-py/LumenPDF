@@ -12,15 +12,19 @@ import {
   Headphones,
   Highlighter,
   ListTree,
+  Lock,
   Maximize2,
   Minus,
   MousePointer,
+  MoveHorizontal,
   PanelLeft,
   Pause,
   Pen,
   Play,
   Plus,
+  Printer,
   Redo2,
+  RotateCw,
   Search,
   Square,
   StickyNote as StickyNoteIcon,
@@ -48,8 +52,11 @@ import {
 import {
   argbToHex,
   buildStudyNotesSummaryText,
+  computeFitToWidthZoom,
   isPointNearStroke,
   normalizeRectPoints,
+  normalizeRotation,
+  PageRotationDegrees,
   simplifyPoints,
   snapStraightLine,
 } from '../utils/geometry';
@@ -57,6 +64,7 @@ import {
   detectDocumentCropScale,
   extractPageText,
   extractTableOfContents,
+  isPdfPasswordError,
   loadPdfDocument,
   renderPageThumbnail,
   searchPdfText,
@@ -135,6 +143,8 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   const pdfBytesRef = useRef<Uint8Array | null>(null);
   const ttsRef = useRef<DesktopTtsController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const initialScrollPendingRef = useRef(true);
+  const suppressScrollTrackUntilRef = useRef(0);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [pageCount, setPageCount] = useState(documentRecord.pageCount);
@@ -142,7 +152,12 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   const [pageInput, setPageInput] = useState(String(documentRecord.currentPage + 1));
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [submittedPassword, setSubmittedPassword] = useState<string | undefined>(undefined);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1.0);
+  const [viewRotation, setViewRotation] = useState<PageRotationDegrees>(0);
   const [cropScale, setCropScale] = useState(1.14);
 
   const [sidebarOpen, setSidebarOpen] = useState(isPrimaryPane);
@@ -158,6 +173,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   const [isSearching, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState(0);
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
+  const [activeSearchIdx, setActiveSearchIdx] = useState(0);
   const [hasSearched, setHasSearched] = useState(false);
   const [colorFilter, setColorFilter] = useState<number | null>(null);
 
@@ -179,15 +195,18 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
 
     setLoading(true);
     setErrorMsg(null);
+    setNeedsPassword(false);
+    setPasswordError(null);
     setThumbs({});
     setTocItems([]);
+    initialScrollPendingRef.current = true;
 
     (async () => {
       try {
         const bytes = await window.lumenApi.readPdfBytes(documentRecord.filePath);
         if (cancelled) return;
         pdfBytesRef.current = bytes;
-        const doc = await loadPdfDocument(bytes);
+        const doc = await loadPdfDocument(bytes, submittedPassword);
         if (cancelled) {
           doc.destroy();
           return;
@@ -211,7 +230,12 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
       } catch (err) {
         if (!cancelled) {
           setLoading(false);
-          setErrorMsg((err as Error).message || 'No se pudo abrir el PDF.');
+          if (isPdfPasswordError(err)) {
+            setNeedsPassword(true);
+            setPasswordError(submittedPassword ? 'Contraseña incorrecta. Probá nuevamente.' : null);
+          } else {
+            setErrorMsg((err as Error).message || 'No se pudo abrir el PDF.');
+          }
         }
       }
     })();
@@ -224,7 +248,24 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         loadedDoc.destroy();
       }
     };
-  }, [documentRecord.id, documentRecord.filePath]);
+  }, [documentRecord.id, documentRecord.filePath, submittedPassword]);
+
+  // Restore last read page scroll position cleanly after opening in Vertical Scroll mode
+  useEffect(() => {
+    if (loading || !pdfDoc || preferences.readingMode !== 'VERTICAL_SCROLL') return;
+    if (!initialScrollPendingRef.current) return;
+    initialScrollPendingRef.current = false;
+    if (currentPage <= 0) return;
+
+    suppressScrollTrackUntilRef.current = Date.now() + 700;
+    const raf = requestAnimationFrame(() => {
+      const el = pageElsRef.current.get(currentPage);
+      if (el) {
+        el.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [loading, pdfDoc, preferences.readingMode, currentPage]);
 
   // Setup offline Windows TTS
   useEffect(() => {
@@ -322,6 +363,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   // Track visible page on vertical scroll
   const handleViewportScroll = () => {
     if (preferences.readingMode !== 'VERTICAL_SCROLL') return;
+    if (Date.now() < suppressScrollTrackUntilRef.current) return;
     const vp = viewportRef.current;
     if (!vp) return;
     const midY = vp.getBoundingClientRect().top + vp.clientHeight * 0.35;
@@ -496,9 +538,70 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     const res = await searchPdfText(pdfDoc, searchQuery, setSearchProgress, ac.signal);
     if (!ac.signal.aborted) {
       setSearchResults(res);
+      setActiveSearchIdx(0);
       setIsSearching(false);
+      if (res.length > 0) {
+        jumpToPage(res[0].pageIndex, true);
+      }
     }
   };
+
+  const handleClearSearch = () => {
+    searchAbortRef.current?.abort();
+    setSearchQuery('');
+    setSearchResults([]);
+    setHasSearched(false);
+    setIsSearching(false);
+    setActiveSearchIdx(0);
+  };
+
+  const handleStepSearch = (delta: number) => {
+    if (searchResults.length === 0) return;
+    const nextIdx = (activeSearchIdx + delta + searchResults.length) % searchResults.length;
+    setActiveSearchIdx(nextIdx);
+    jumpToPage(searchResults[nextIdx].pageIndex, true);
+  };
+
+  const baseWidth = isSplitActive ? 610 : preferences.readingMode === 'DOUBLE_PAGE' ? 520 : 840;
+
+  const handleFitToWidth = useCallback(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const nextZoom = computeFitToWidthZoom(
+      vp.clientWidth,
+      baseWidth,
+      preferences.readingMode === 'DOUBLE_PAGE',
+    );
+    setZoom(nextZoom);
+    onNotify(`Ajustado al ancho (${Math.round(nextZoom * 100)}%)`);
+  }, [baseWidth, preferences.readingMode, onNotify]);
+
+  const handleRotateView = useCallback(() => {
+    setViewRotation((prev) => {
+      const next = normalizeRotation(prev + 90);
+      onNotify(next === 0 ? 'Vista restablecida (0°)' : `Vista rotada ${next}°`);
+      return next;
+    });
+  }, [onNotify]);
+
+  const handlePrintPdf = useCallback(async () => {
+    if (!pdfBytesRef.current) return;
+    setShowExportMenu(false);
+    try {
+      const bytesToPrint =
+        strokes.length > 0 || notes.length > 0
+          ? await exportAnnotatedPdfBytes(pdfBytesRef.current, strokes, notes)
+          : pdfBytesRef.current;
+      const ok = await window.lumenApi.openPdfBytesForPrint(documentRecord.title, bytesToPrint);
+      if (ok) {
+        onNotify('PDF listo para imprimir en el visor del sistema');
+      } else {
+        onNotify('No se encontró una app asociada para imprimir PDFs en Windows.');
+      }
+    } catch (err) {
+      onNotify(`Error al preparar impresión: ${(err as Error).message}`);
+    }
+  }, [documentRecord.title, strokes, notes, onNotify]);
 
   const handleToggleTts = async () => {
     const ctrl = ttsRef.current;
@@ -554,6 +657,9 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         e.preventDefault();
         setSidebarOpen(true);
         setSideTab('SEARCH');
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        handlePrintPdf();
       } else if (e.ctrlKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();
@@ -574,7 +680,13 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         window.lumenApi.toggleFullscreen();
       } else if (!e.ctrlKey && !e.altKey) {
         const k = e.key.toLowerCase();
-        if (k === 'v') onUpdatePreferences({ activeTool: 'TEXT_SELECT' });
+        if (e.shiftKey && k === 'r') {
+          e.preventDefault();
+          handleRotateView();
+        } else if (!e.shiftKey && k === 'w') {
+          e.preventDefault();
+          handleFitToWidth();
+        } else if (k === 'v') onUpdatePreferences({ activeTool: 'TEXT_SELECT' });
         else if (k === 'h') onUpdatePreferences({ activeTool: 'HIGHLIGHTER_FREE' });
         else if (k === 's') onUpdatePreferences({ activeTool: 'HIGHLIGHTER_STRAIGHT' });
         else if (k === 'u') onUpdatePreferences({ activeTool: 'UNDERLINE_STRAIGHT' });
@@ -607,6 +719,9 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     isPrimaryPane,
     handleUndo,
     handleRedo,
+    handleFitToWidth,
+    handleRotateView,
+    handlePrintPdf,
     onUpdatePreferences,
     onToggleBookmark,
     documentRecord.id,
@@ -616,8 +731,8 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     jumpToPage,
   ]);
 
-  const baseWidth = isSplitActive ? 610 : preferences.readingMode === 'DOUBLE_PAGE' ? 520 : 840;
   const pageDisplayWidth = Math.round(baseWidth * zoom);
+  const activeSearchHighlight = hasSearched && searchQuery.trim().length >= 2 ? searchQuery.trim() : undefined;
   const isCurrentBookmarked = bookmarks.some((b) => b.pageIndex === currentPage);
   const usesPenWidth =
     preferences.activeTool === 'PEN' ||
@@ -715,6 +830,24 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         >
           <ZoomIn size={16} />
         </button>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 30, height: 30 }}
+          title="Ajustar al ancho de la ventana (tecla W)"
+          onClick={handleFitToWidth}
+        >
+          <MoveHorizontal size={16} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${viewRotation !== 0 ? 'active' : ''}`}
+          style={{ width: 30, height: 30 }}
+          title={`Rotar vista 90° (Shift+R)${viewRotation ? ` • actual ${viewRotation}°` : ''}`}
+          onClick={handleRotateView}
+        >
+          <RotateCw size={15} />
+        </button>
 
         <div style={{ flex: 1, minWidth: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, textAlign: 'center', color: 'var(--text-muted)' }}>
           {documentRecord.title}
@@ -792,9 +925,12 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             <Download size={17} />
           </button>
           {showExportMenu && (
-            <div className="popover-card" style={{ width: 255, top: 38, right: 0, padding: 8 }}>
+            <div className="popover-card" style={{ width: 265, top: 38, right: 0, padding: 8 }}>
               <button type="button" className="nav-item" onClick={handleExportAnnotatedPdf}>
                 <Download size={15} /> Guardar PDF con anotaciones
+              </button>
+              <button type="button" className="nav-item" onClick={handlePrintPdf}>
+                <Printer size={15} /> Imprimir PDF (Ctrl+P)
               </button>
               <button type="button" className="nav-item" onClick={handleExportSummary}>
                 <FileText size={15} /> Exportar resumen de notas (.md)
@@ -1044,8 +1180,20 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                       placeholder="Buscar palabra o frase..."
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') handleExecuteSearch();
+                        if (e.key === 'Escape') handleClearSearch();
                       }}
                     />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 34, height: 34 }}
+                        title="Limpiar búsqueda"
+                        onClick={handleClearSearch}
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-primary"
@@ -1061,18 +1209,44 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                     </div>
                   )}
                   {searchResults.length > 0 && (
-                    <div style={{ fontSize: 12, color: 'var(--primary)', fontWeight: 600 }}>
-                      {searchResults.length} páginas con coincidencias
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <span style={{ fontSize: 12, color: 'var(--primary)', fontWeight: 600 }}>
+                        {activeSearchIdx + 1} / {searchResults.length} páginas
+                      </span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 26, height: 26 }}
+                          title="Coincidencia anterior"
+                          onClick={() => handleStepSearch(-1)}
+                        >
+                          <ChevronLeft size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 26, height: 26 }}
+                          title="Siguiente coincidencia"
+                          onClick={() => handleStepSearch(1)}
+                        >
+                          <ChevronRight size={15} />
+                        </button>
+                      </div>
                     </div>
                   )}
-                  {searchResults.map((r) => (
+                  {searchResults.map((r, idx) => (
                     <div
                       key={r.pageIndex}
-                      onClick={() => jumpToPage(r.pageIndex, true)}
+                      onClick={() => {
+                        setActiveSearchIdx(idx);
+                        jumpToPage(r.pageIndex, true);
+                      }}
                       style={{
                         padding: 10,
                         borderRadius: 10,
                         background: 'var(--surface-2)',
+                        border: idx === activeSearchIdx ? '1px solid var(--primary)' : '1px solid transparent',
                         cursor: 'pointer',
                       }}
                     >
@@ -1235,6 +1409,42 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         >
           {loading ? (
             <div style={{ margin: 'auto', color: 'var(--text-muted)', fontSize: 14 }}>Cargando PDF...</div>
+          ) : needsPassword ? (
+            <div
+              className="modal-card"
+              style={{ margin: 'auto', maxWidth: 420, textAlign: 'center' }}
+            >
+              <Lock size={34} color="var(--primary)" style={{ marginBottom: 8 }} />
+              <h3 style={{ margin: '0 0 6px' }}>PDF protegido con contraseña</h3>
+              <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-muted)' }}>
+                Ingresá la contraseña para desbloquear y leer <strong>{documentRecord.title}</strong>.
+              </p>
+              <input
+                className="input"
+                type="password"
+                autoFocus
+                value={pdfPassword}
+                onChange={(e) => setPdfPassword(e.target.value)}
+                placeholder="Contraseña del documento"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && pdfPassword) {
+                    setSubmittedPassword(pdfPassword);
+                  }
+                }}
+              />
+              {passwordError && (
+                <div style={{ color: 'var(--danger)', fontSize: 12.5, marginTop: 8 }}>{passwordError}</div>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ marginTop: 14, width: '100%' }}
+                disabled={!pdfPassword}
+                onClick={() => setSubmittedPassword(pdfPassword)}
+              >
+                Desbloquear PDF
+              </button>
+            </div>
           ) : errorMsg ? (
             <div style={{ margin: 'auto', color: 'var(--danger)', maxWidth: 420, textAlign: 'center' }}>
               {errorMsg}
@@ -1248,6 +1458,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                   pageIndex={i}
                   displayWidth={pageDisplayWidth}
                   cropScale={preferences.cropMarginsEnabled ? cropScale : 1}
+                  rotation={viewRotation}
                   readingTheme={preferences.readingTheme}
                   activeTool={preferences.activeTool}
                   activeColorArgb={preferences.activeColorArgb}
@@ -1255,6 +1466,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                   activeHighlighterAlpha={preferences.highlighterAlpha}
                   strokes={strokesByPage.get(i) || []}
                   notes={notesByPage.get(i) || []}
+                  searchQuery={activeSearchHighlight}
                   onCommitStroke={handleCommitStroke}
                   onEraseAt={handleEraseAt}
                   onCreateNoteAt={(p, nx, ny, initialText) => {
@@ -1278,6 +1490,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                 pageIndex={currentPage}
                 displayWidth={pageDisplayWidth}
                 cropScale={preferences.cropMarginsEnabled ? cropScale : 1}
+                rotation={viewRotation}
                 readingTheme={preferences.readingTheme}
                 activeTool={preferences.activeTool}
                 activeColorArgb={preferences.activeColorArgb}
@@ -1285,6 +1498,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                 activeHighlighterAlpha={preferences.highlighterAlpha}
                 strokes={strokesByPage.get(currentPage) || []}
                 notes={notesByPage.get(currentPage) || []}
+                searchQuery={activeSearchHighlight}
                 onCommitStroke={handleCommitStroke}
                 onEraseAt={handleEraseAt}
                 onCreateNoteAt={(p, nx, ny, initialText) => {
@@ -1311,6 +1525,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                       pageIndex={p}
                       displayWidth={pageDisplayWidth}
                       cropScale={preferences.cropMarginsEnabled ? cropScale : 1}
+                      rotation={viewRotation}
                       readingTheme={preferences.readingTheme}
                       activeTool={preferences.activeTool}
                       activeColorArgb={preferences.activeColorArgb}
@@ -1318,6 +1533,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                       activeHighlighterAlpha={preferences.highlighterAlpha}
                       strokes={strokesByPage.get(p) || []}
                       notes={notesByPage.get(p) || []}
+                      searchQuery={activeSearchHighlight}
                       onCommitStroke={handleCommitStroke}
                       onEraseAt={handleEraseAt}
                       onCreateNoteAt={(pg, nx, ny, initialText) => {

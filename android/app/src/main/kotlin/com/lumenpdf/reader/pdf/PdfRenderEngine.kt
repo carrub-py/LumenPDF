@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -95,15 +96,16 @@ class PdfRenderEngine private constructor(
     }
   }
 
-  fun getCachedPageBitmap(pageIndex: Int, bucketWidthPx: Int): Bitmap? {
-    val bmp = pageCache.get(cacheKey(pageIndex, bucketWidthPx))
+  fun getCachedPageBitmap(pageIndex: Int, bucketWidthPx: Int, rotationDegrees: Int = 0): Bitmap? {
+    val bmp = pageCache.get(cacheKey(pageIndex, bucketWidthPx, rotationDegrees))
     return if (bmp != null && !bmp.isRecycled) bmp else null
   }
 
-  suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? {
+  suspend fun renderPage(pageIndex: Int, targetWidthPx: Int, rotationDegrees: Int = 0): Bitmap? {
     if (closed || pageIndex !in 0 until pageCount) return null
+    val rot = AnnotationGeometry.normalizeRotationDegrees(rotationDegrees)
     val bucketWidth = bucketizeWidth(targetWidthPx)
-    val key = cacheKey(pageIndex, bucketWidth)
+    val key = cacheKey(pageIndex, bucketWidth, rot)
     pageCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
 
     return withContext(renderDispatcher) {
@@ -117,7 +119,7 @@ class PdfRenderEngine private constructor(
           val clampedWidth = bucketWidth.coerceIn(360, maxAllowedPageWidthPx)
           val computedHeight = (clampedWidth * aspect).toInt().coerceIn(360, if (isLowMemoryHeap) 2200 else 3200)
 
-          val bitmap = try {
+          val baseBitmap = try {
             Bitmap.createBitmap(clampedWidth, computedHeight, Bitmap.Config.ARGB_8888)
           } catch (_: OutOfMemoryError) {
             // Gracefully evict cache and retry at safe half-width on very low-RAM phones
@@ -126,10 +128,26 @@ class PdfRenderEngine private constructor(
             val fallbackH = (fallbackW * aspect).toInt().coerceIn(360, 1400)
             Bitmap.createBitmap(fallbackW, fallbackH, Bitmap.Config.RGB_565)
           }
-          Canvas(bitmap).drawColor(Color.WHITE)
-          page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-          pageCache.put(key, bitmap)
-          bitmap
+          Canvas(baseBitmap).drawColor(Color.WHITE)
+          page.render(baseBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+          val finalBitmap = if (rot == 0) {
+            baseBitmap
+          } else {
+            val matrix = Matrix().apply { postRotate(rot.toFloat()) }
+            val rotated = try {
+              Bitmap.createBitmap(baseBitmap, 0, 0, baseBitmap.width, baseBitmap.height, matrix, true)
+            } catch (_: OutOfMemoryError) {
+              pageCache.evictAll()
+              baseBitmap
+            }
+            if (rotated !== baseBitmap) {
+              baseBitmap.recycle()
+            }
+            rotated
+          }
+          pageCache.put(key, finalBitmap)
+          finalBitmap
         }
       }
     }
@@ -199,7 +217,8 @@ class PdfRenderEngine private constructor(
     return ((clamped + 159) / 160) * 160
   }
 
-  private fun cacheKey(pageIndex: Int, bucketWidth: Int): String = "${pageIndex}@${bucketWidth}"
+  private fun cacheKey(pageIndex: Int, bucketWidth: Int, rotationDegrees: Int = 0): String =
+    "${pageIndex}@${bucketWidth}@r${rotationDegrees}"
 
   companion object {
     fun openDocument(context: Context, document: PdfDocumentRecord): Result<PdfRenderEngine> {
@@ -209,6 +228,9 @@ class PdfRenderEngine private constructor(
         try {
           val renderer = PdfRenderer(pfd)
           PdfRenderEngine(pfd, renderer)
+        } catch (se: SecurityException) {
+          runCatching { pfd.close() }
+          throw IllegalStateException("Este PDF está protegido con contraseña. Desbloquealo primero para poder abrirlo.")
         } catch (t: Throwable) {
           runCatching { pfd.close() }
           throw t

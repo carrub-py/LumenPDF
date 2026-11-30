@@ -12,16 +12,31 @@ android {
     applicationId = "com.lumenpdf.reader"
     minSdk = 23
     targetSdk = 36
-    versionCode = 4
-    versionName = "2.2.0"
+    versionCode = 5
+    versionName = "2.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  signingConfigs {
+    val ksPath = System.getenv("LUMEN_KEYSTORE_PATH")
+    val ksPass = System.getenv("LUMEN_KEYSTORE_PASSWORD")
+    val keyAliasEnv = System.getenv("LUMEN_KEY_ALIAS")
+    val keyPass = System.getenv("LUMEN_KEY_PASSWORD")
+    if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+      create("releaseEnv") {
+        storeFile = file(ksPath)
+        storePassword = ksPass
+        keyAlias = keyAliasEnv
+        keyPassword = keyPass
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = signingConfigs.findByName("releaseEnv") ?: signingConfigs.getByName("debug")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

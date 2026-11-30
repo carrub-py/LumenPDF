@@ -38,6 +38,80 @@ export function argbToRgbNormalized(argb: number): { r: number; g: number; b: nu
   };
 }
 
+export type PageRotationDegrees = 0 | 90 | 180 | 270;
+
+export function normalizeRotation(deg: number): PageRotationDegrees {
+  const mod = ((deg % 360) + 360) % 360;
+  if (mod === 90 || mod === 180 || mod === 270) return mod;
+  return 0;
+}
+
+/** Maps a canonical 0° PDF normalized point into clockwise-rotated view coordinates. */
+export function rotatePointPageToView(
+  pt: NormalizedPoint,
+  rotation: PageRotationDegrees,
+): NormalizedPoint {
+  switch (rotation) {
+    case 90:
+      return { x: 1 - pt.y, y: pt.x };
+    case 180:
+      return { x: 1 - pt.x, y: 1 - pt.y };
+    case 270:
+      return { x: pt.y, y: 1 - pt.x };
+    default:
+      return pt;
+  }
+}
+
+/** Inverse-maps a clockwise-rotated view point back into canonical 0° PDF coordinates. */
+export function rotatePointViewToPage(
+  pt: NormalizedPoint,
+  rotation: PageRotationDegrees,
+): NormalizedPoint {
+  switch (rotation) {
+    case 90:
+      return { x: pt.y, y: 1 - pt.x };
+    case 180:
+      return { x: 1 - pt.x, y: 1 - pt.y };
+    case 270:
+      return { x: 1 - pt.y, y: pt.x };
+    default:
+      return pt;
+  }
+}
+
+/** Computes a clean Fit-to-Width zoom factor for the current viewport and reading mode. */
+export function computeFitToWidthZoom(
+  viewportWidthPx: number,
+  baseWidthPx: number,
+  isDoublePage: boolean,
+): number {
+  if (viewportWidthPx <= 0 || baseWidthPx <= 0) return 1.0;
+  const usable = Math.max(280, viewportWidthPx - (isDoublePage ? 84 : 68));
+  const perPage = isDoublePage ? usable / 2 : usable;
+  const raw = perPage / baseWidthPx;
+  return Math.max(0.45, Math.min(3.0, Number(raw.toFixed(2))));
+}
+
+/** Finds all case-insensitive non-overlapping [start, end) match offsets for search highlighting. */
+export function findSearchMatchRanges(
+  text: string,
+  query: string,
+): Array<{ start: number; end: number }> {
+  const needle = query.trim().toLowerCase();
+  if (!text || needle.length < 2) return [];
+  const lower = text.toLowerCase();
+  const out: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  while (cursor < lower.length) {
+    const idx = lower.indexOf(needle, cursor);
+    if (idx < 0) break;
+    out.push({ start: idx, end: idx + needle.length });
+    cursor = idx + needle.length;
+  }
+  return out;
+}
+
 export function snapStraightLine(start: NormalizedPoint, end: NormalizedPoint): NormalizedPoint[] {
   const dx = Math.abs(end.x - start.x);
   const dy = Math.abs(end.y - start.y);

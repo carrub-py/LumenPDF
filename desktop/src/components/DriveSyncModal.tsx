@@ -124,7 +124,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
               <Cloud size={20} color="var(--primary)" /> Sincronización con Google Drive
             </h2>
             <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'var(--text-muted)' }}>
-              Sincronizá tus resaltados, notas, marcadores, PDFs y racha entre PC y Redmi Pad.
+              Sincronizá tus resaltados, notas, marcadores, PDFs y racha entre PC y Android (celular o tablet).
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -492,7 +492,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
         {tab === 'MANUAL' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              Compatible al 100% con <strong>LumenPDF 2.0 en tu Redmi Pad</strong>. Podés guardar el archivo{' '}
+              Compatible al 100% con <strong>LumenPDF en Android (celular o tablet)</strong>. Podés guardar el archivo{' '}
               <code>.json</code> en tu Drive manualmente e importarlo desde el otro dispositivo en 1 toque.
             </p>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>

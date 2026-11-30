@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Rotate90DegreesCw
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
@@ -474,6 +475,7 @@ fun ReaderScreen(
                         dimension = uiState.pageDimensions[pageIdx],
                         zoomScale = zoomScale,
                         marginCropScale = uiState.effectiveCropScale,
+                        rotationDegrees = uiState.viewRotationDegrees,
                         readingTheme = prefs.readingTheme,
                         isAnnotationMode = uiState.isAnnotationMode,
                         activeTool = prefs.activeTool,
@@ -519,6 +521,7 @@ fun ReaderScreen(
                         dimension = uiState.pageDimensions[pageIdx],
                         zoomScale = zoomScale,
                         marginCropScale = uiState.effectiveCropScale,
+                        rotationDegrees = uiState.viewRotationDegrees,
                         readingTheme = prefs.readingTheme,
                         isAnnotationMode = uiState.isAnnotationMode,
                         activeTool = prefs.activeTool,
@@ -567,6 +570,7 @@ fun ReaderScreen(
                         dimension = uiState.pageDimensions[leftPage],
                         zoomScale = zoomScale,
                         marginCropScale = uiState.effectiveCropScale,
+                        rotationDegrees = uiState.viewRotationDegrees,
                         readingTheme = prefs.readingTheme,
                         isAnnotationMode = uiState.isAnnotationMode,
                         activeTool = prefs.activeTool,
@@ -593,6 +597,7 @@ fun ReaderScreen(
                           dimension = uiState.pageDimensions[rightPage],
                           zoomScale = zoomScale,
                           marginCropScale = uiState.effectiveCropScale,
+                          rotationDegrees = uiState.viewRotationDegrees,
                           readingTheme = prefs.readingTheme,
                           isAnnotationMode = uiState.isAnnotationMode,
                           activeTool = prefs.activeTool,
@@ -1097,6 +1102,23 @@ fun ReaderScreen(
                   )
                   HorizontalDivider()
                 }
+                DropdownMenuItem(
+                  text = {
+                    Text(
+                      if (uiState.viewRotationDegrees == 0) {
+                        "Rotar vista 90°"
+                      } else {
+                        "Rotar vista 90° (actual ${uiState.viewRotationDegrees}°)"
+                      },
+                    )
+                  },
+                  leadingIcon = { Icon(Icons.Rounded.Rotate90DegreesCw, null) },
+                  onClick = {
+                    showExportMenu = false
+                    viewModel.rotateView90()
+                  },
+                )
+                HorizontalDivider()
                 DropdownMenuItem(
                   text = { Text("Guardar copia PDF con marcas") },
                   leadingIcon = { Icon(Icons.Outlined.SaveAlt, null) },

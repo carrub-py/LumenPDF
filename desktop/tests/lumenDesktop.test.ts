@@ -4,13 +4,18 @@ import {
   argbToHex,
   buildRedmiPadCompatibleBackup,
   buildStudyNotesSummaryText,
+  computeFitToWidthZoom,
   computeStreakDays,
+  findSearchMatchRanges,
   formatReadingDuration,
   hexToArgb,
   isPointNearStroke,
   mergeRedmiPadBackup,
   normalizeRectPoints,
+  PageRotationDegrees,
   parsePageRange,
+  rotatePointPageToView,
+  rotatePointViewToPage,
   simplifyPoints,
   snapStraightLine,
 } from '../src/utils/geometry';
@@ -356,5 +361,32 @@ describe('LumenPDF Desktop geometry, sync, and PDF toolbox', () => {
     expect(result.nextState.documents[0].currentPage).toBe(28);
     expect(result.nextState.documents[0].totalReadSeconds).toBe(900);
     expect(result.nextState.readingDays['2026-11-27']).toBe(1200);
+  });
+
+  it('round-trips page rotation coordinates cleanly for 0, 90, 180, and 270 degrees', () => {
+    const sample = { x: 0.23, y: 0.71 };
+    const angles: PageRotationDegrees[] = [0, 90, 180, 270];
+    for (const rot of angles) {
+      const viewed = rotatePointPageToView(sample, rot);
+      const back = rotatePointViewToPage(viewed, rot);
+      expect(back.x).toBeCloseTo(sample.x, 6);
+      expect(back.y).toBeCloseTo(sample.y, 6);
+    }
+    expect(rotatePointPageToView({ x: 0, y: 0 }, 90)).toEqual({ x: 1, y: 0 });
+    expect(rotatePointPageToView({ x: 1, y: 0 }, 90)).toEqual({ x: 1, y: 1 });
+  });
+
+  it('computes fit-to-width zoom and finds case-insensitive search highlight ranges', () => {
+    expect(computeFitToWidthZoom(1068, 840, false)).toBeCloseTo(1.19, 2);
+    expect(computeFitToWidthZoom(1124, 520, true)).toBeCloseTo(1.0, 2);
+    expect(computeFitToWidthZoom(200, 840, false)).toBeGreaterThanOrEqual(0.45);
+
+    const ranges = findSearchMatchRanges('LumenPDF lee PDFs y anota pdf rápido', 'pdf');
+    expect(ranges).toEqual([
+      { start: 5, end: 8 },
+      { start: 13, end: 16 },
+      { start: 26, end: 29 },
+    ]);
+    expect(findSearchMatchRanges('hola', 'a')).toEqual([]);
   });
 });

@@ -196,4 +196,18 @@ class AnnotationGeometryTest {
     assertTrue(summary.contains("Parcial"))
     assertTrue(summary.contains("Repasar fórmula"))
   }
+
+  @Test
+  fun rotationTransforms_roundTripAllQuadrants() {
+    val pt = NormalizedPoint(0.24f, 0.73f)
+    for (deg in listOf(0, 90, 180, 270)) {
+      val viewed = AnnotationGeometry.rotatePointPageToView(pt, deg)
+      val back = AnnotationGeometry.rotatePointViewToPage(viewed, deg)
+      assertEquals(pt.x, back.x, 1e-5f)
+      assertEquals(pt.y, back.y, 1e-5f)
+    }
+    val corner90 = AnnotationGeometry.rotatePointPageToView(NormalizedPoint(0f, 0f), 90)
+    assertEquals(1f, corner90.x, 1e-5f)
+    assertEquals(0f, corner90.y, 1e-5f)
+  }
 }

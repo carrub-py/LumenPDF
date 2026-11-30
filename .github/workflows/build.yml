@@ -26,7 +26,7 @@ jobs:
       - run: npm run build
 
   android-check:
-    name: Android (Unit Tests & APK Build)
+    name: Android (Unit Tests, Lint & APK Build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -37,7 +37,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
-      - name: Run unit tests and build debug APK
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+      - name: Run unit tests, lint and build APK
+        run: ./gradlew testDebugUnitTest assembleDebug lintVitalRelease --no-daemon

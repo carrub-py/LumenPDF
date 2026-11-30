@@ -72,6 +72,7 @@ data class ReaderUiState(
   val hasSearched: Boolean = false,
   val searchResults: List<SearchResultItem> = emptyList(),
   val jumpReturnPage: Int? = null,
+  val viewRotationDegrees: Int = 0,
   val isAutoScrolling: Boolean = false,
   val pomodoroSelectedMinutes: Int = 0,
   val pomodoroRemainingSeconds: Int = 0,
@@ -269,6 +270,16 @@ class ReaderViewModel(
 
   fun clearSnackbar() {
     _uiState.update { it.copy(snackbarMessage = null) }
+  }
+
+  fun rotateView90() {
+    _uiState.update { state ->
+      val next = AnnotationGeometry.normalizeRotationDegrees(state.viewRotationDegrees + 90)
+      state.copy(
+        viewRotationDegrees = next,
+        snackbarMessage = if (next == 0) "Vista restablecida (0°)" else "Vista rotada ${next}°",
+      )
+    }
   }
 
   // --- Full-Text Search ---

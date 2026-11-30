@@ -47,6 +47,34 @@ object AnnotationGeometry {
     return result
   }
 
+  fun normalizeRotationDegrees(deg: Int): Int {
+    val mod = ((deg % 360) + 360) % 360
+    return when (mod) {
+      90, 180, 270 -> mod
+      else -> 0
+    }
+  }
+
+  /** Maps a canonical 0° normalized PDF point into clockwise-rotated view coordinates. */
+  fun rotatePointPageToView(pt: NormalizedPoint, rotationDegrees: Int): NormalizedPoint {
+    return when (normalizeRotationDegrees(rotationDegrees)) {
+      90 -> NormalizedPoint(1f - pt.y, pt.x)
+      180 -> NormalizedPoint(1f - pt.x, 1f - pt.y)
+      270 -> NormalizedPoint(pt.y, 1f - pt.x)
+      else -> pt
+    }
+  }
+
+  /** Inverse-maps a clockwise-rotated view point back into canonical 0° normalized PDF coordinates. */
+  fun rotatePointViewToPage(pt: NormalizedPoint, rotationDegrees: Int): NormalizedPoint {
+    return when (normalizeRotationDegrees(rotationDegrees)) {
+      90 -> NormalizedPoint(pt.y, 1f - pt.x)
+      180 -> NormalizedPoint(1f - pt.x, 1f - pt.y)
+      270 -> NormalizedPoint(1f - pt.y, pt.x)
+      else -> pt
+    }
+  }
+
   /**
    * Snaps a finger drag to a clean horizontal or vertical line so highlighting or underlining
    * lines of text with a finger looks sharp and straight even on scanned PDFs.

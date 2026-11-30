@@ -415,7 +415,7 @@ fun LibraryScreen(
       title = { Text("Quitar de la biblioteca") },
       text = {
         Text(
-          "Se quitará \"${doc.title}\" junto con sus marcadores y marcas guardadas en LumenPDF. El archivo original en tu tablet no se borra.",
+          "Se quitará \"${doc.title}\" junto con sus marcadores y marcas guardadas en LumenPDF. El archivo original en tu dispositivo no se borra.",
         )
       },
       confirmButton = {
@@ -497,7 +497,7 @@ private fun TabletSidebar(
       Spacer(Modifier.width(12.dp))
       Column {
         Text(
-          text = "LumenPDF 2.2",
+          text = "LumenPDF 2.3",
           style = MaterialTheme.typography.titleLarge,
           color = MaterialTheme.colorScheme.onSurface,
         )

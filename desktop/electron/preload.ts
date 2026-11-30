@@ -42,6 +42,9 @@ contextBridge.exposeInMainWorld('lumenApi', {
   saveTextDialog: (defaultName: string, content: string, ext: 'json' | 'md'): Promise<string | null> =>
     ipcRenderer.invoke('lumen:save-text-dialog', defaultName, content, ext),
   openJsonBackup: (): Promise<string | null> => ipcRenderer.invoke('lumen:open-json-backup'),
+  openPdfBytesForPrint: (suggestedName: string, bytes: Uint8Array): Promise<boolean> =>
+    ipcRenderer.invoke('lumen:open-pdf-for-print', suggestedName, bytes),
+  getAppVersion: (): Promise<string> => ipcRenderer.invoke('lumen:get-app-version'),
   revealFile: (filePath: string) => ipcRenderer.invoke('lumen:reveal-file', filePath),
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('lumen:toggle-fullscreen'),
   getPendingLaunchFiles: (): Promise<PickedPdfInfo[]> =>

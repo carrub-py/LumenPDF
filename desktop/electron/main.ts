@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -38,11 +38,70 @@ function getUserDataDirs() {
   };
 }
 
+interface SavedWindowState {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  isMaximized?: boolean;
+}
+
+function getWindowStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function loadSavedWindowState(): SavedWindowState {
+  const fallback: SavedWindowState = { width: 1380, height: 880, isMaximized: false };
+  try {
+    const raw = fs.readFileSync(getWindowStatePath(), 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<SavedWindowState>;
+    const width = Math.max(960, Math.min(4096, Number(parsed.width) || fallback.width));
+    const height = Math.max(640, Math.min(2560, Number(parsed.height) || fallback.height));
+    const state: SavedWindowState = { width, height, isMaximized: Boolean(parsed.isMaximized) };
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+      const display = screen.getDisplayMatching({ x: parsed.x, y: parsed.y, width, height });
+      const wa = display.workArea;
+      const visible =
+        parsed.x + 120 > wa.x &&
+        parsed.x < wa.x + wa.width - 120 &&
+        parsed.y + 80 > wa.y &&
+        parsed.y < wa.y + wa.height - 80;
+      if (visible) {
+        state.x = parsed.x;
+        state.y = parsed.y;
+      }
+    }
+    return state;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveWindowState(win: BrowserWindow) {
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const payload: SavedWindowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      isMaximized,
+    };
+    fs.writeFileSync(getWindowStatePath(), JSON.stringify(payload), 'utf-8');
+  } catch {
+    // Ignore non-critical window persistence errors
+  }
+}
+
 function createWindow() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+  const savedBounds = loadSavedWindowState();
   mainWindow = new BrowserWindow({
-    width: 1380,
-    height: 880,
+    x: savedBounds.x,
+    y: savedBounds.y,
+    width: savedBounds.width,
+    height: savedBounds.height,
     minWidth: 960,
     minHeight: 640,
     backgroundColor: '#0F131B',
@@ -55,6 +114,24 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  if (savedBounds.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  let saveBoundsTimer: NodeJS.Timeout | null = null;
+  const scheduleBoundsSave = () => {
+    if (!mainWindow) return;
+    if (saveBoundsTimer) clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) saveWindowState(mainWindow);
+    }, 350);
+  };
+  mainWindow.on('resize', scheduleBoundsSave);
+  mainWindow.on('move', scheduleBoundsSave);
+  mainWindow.on('close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) saveWindowState(mainWindow);
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -253,13 +330,25 @@ if (!gotLock) {
 
     ipcMain.handle('lumen:open-json-backup', async () => {
       const res = await dialog.showOpenDialog({
-        title: 'Restaurar respaldo de LumenPDF (PC o Redmi Pad)',
+        title: 'Restaurar respaldo de LumenPDF (PC o Android)',
         properties: ['openFile'],
         filters: [{ name: 'Respaldo JSON', extensions: ['json'] }],
       });
       if (res.canceled || !res.filePaths[0]) return null;
       return fs.readFileSync(res.filePaths[0], 'utf-8');
     });
+
+    ipcMain.handle('lumen:open-pdf-for-print', async (_event, suggestedName: string, bytes: Uint8Array) => {
+      const safeName = suggestedName.replace(/[<>:"/\\|?*]+/g, '_').replace(/\.pdf$/i, '') || 'LumenPDF_print';
+      const printDir = path.join(app.getPath('temp'), 'lumenpdf-print');
+      fs.mkdirSync(printDir, { recursive: true });
+      const target = path.join(printDir, `${safeName}_${Date.now()}.pdf`);
+      fs.writeFileSync(target, Buffer.from(bytes));
+      const errMsg = await shell.openPath(target);
+      return errMsg === '';
+    });
+
+    ipcMain.handle('lumen:get-app-version', () => app.getVersion());
 
     // --- System Helpers ---
     ipcMain.handle('lumen:reveal-file', (_event, filePath: string) => {

@@ -1,8 +1,8 @@
 {
   "name": "lumen-pdf-desktop",
   "productName": "LumenPDF",
-  "version": "2.0.0",
-  "description": "LumenPDF Desktop — Lector, anotador y estudio de PDFs para Windows sincronizable con Redmi Pad",
+  "version": "2.3.0",
+  "description": "LumenPDF Desktop — Lector, anotador y estudio de PDFs para Windows sincronizable con Android por Google Drive",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,9 @@
     "build": "npm run build:renderer && npm run build:electron",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "pack:win": "npm run build && electron-builder --win dir --x64"
+    "pack:win": "npm run build && electron-builder --win dir --x64",
+    "pack:win:installer": "npm run build && electron-builder --win nsis --x64",
+    "pack:win:all": "npm run build && electron-builder --win nsis dir --x64"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",
@@ -44,6 +46,14 @@
       "build/icon.png",
       "build/icon.ico"
     ],
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "Documento PDF",
+        "description": "Documento PDF de LumenPDF",
+        "role": "Viewer"
+      }
+    ],
     "win": {
       "target": [
         {
@@ -55,6 +65,15 @@
       ],
       "icon": "build/icon.ico",
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "LumenPDF",
+      "artifactName": "LumenPDF-v${version}-Windows-x64-Setup.${ext}"
     }
   }
 }

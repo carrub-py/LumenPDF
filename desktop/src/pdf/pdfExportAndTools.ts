@@ -255,7 +255,7 @@ export async function generateWelcomeGuidePdfBytes(): Promise<Uint8Array> {
   // Page 1
   const p1 = doc.addPage([595, 842]);
   p1.drawRectangle({ x: 36, y: 696, width: 523, height: 110, color: rgb(0.09, 0.13, 0.23) });
-  p1.drawText('LumenPDF Desktop 2.0', {
+  p1.drawText('LumenPDF Desktop 2.3', {
     x: 56,
     y: 762,
     size: 24,
@@ -269,7 +269,7 @@ export async function generateWelcomeGuidePdfBytes(): Promise<Uint8Array> {
     font: regular,
     color: rgb(0.9, 0.93, 0.98),
   });
-  p1.drawText('100% compatible con los respaldos JSON de tu Redmi Pad', {
+  p1.drawText('100% compatible con LumenPDF Android (celulares y tablets) via Google Drive', {
     x: 56,
     y: 714,
     size: 10.5,
@@ -280,19 +280,19 @@ export async function generateWelcomeGuidePdfBytes(): Promise<Uint8Array> {
   let y = 660;
   y = addWrappedSection(p1, y, '1. Lectura comoda, brillo y cuidado visual en PC', [
     '- Usa el boton de Brillo/Confort en la barra superior para activar perfiles rapidos (Dia, Calida, Noche, Estudio), regular brillo/atenuador, filtro calido anti luz azul, modo Ultra Tenue y recorte automatico de margenes.',
-    '- Abre varios PDFs en pestanas y activa Vista Dividida (Split-View) para leer dos documentos o capitulos lado a lado.',
+    '- Abre varios PDFs en pestanas (Ctrl+Tab), ajusta al ancho (W), rota vistas 90 grados (Shift+R) y activa Vista Dividida (Split-View) para leer dos documentos lado a lado.',
     '- Activa el temporizador Pomodoro directamente desde el icono de reloj en la barra superior.',
   ]);
   y = addWrappedSection(p1, y - 6, '2. Resaltado inteligente + herramientas de anotacion', [
     '- En modo Seleccionar texto, marca cualquier frase con el mouse para copiarla o resaltarla al instante en 7 colores.',
     '- Cambia en 1 clic a Resaltador libre (H), Linea recta (S), Subrayado recto (U), Recuadro para graficos (R), Lapiz (P), Borrador (E) o Nota adhesiva (N).',
-    '- Exporta tu PDF con todas las marcas en vectores nitidos (el texto sigue siendo seleccionable).',
+    '- Exporta tu PDF con todas las marcas en vectores nitidos o imprimilo directo con Ctrl+P.',
   ]);
-  addWrappedSection(p1, y - 6, '3. Caja de Herramientas PDF y Sincronizacion con Redmi Pad', [
+  addWrappedSection(p1, y - 6, '3. Caja de Herramientas PDF y Sincronizacion con Android', [
     '- Desde la Biblioteca abri Herramientas PDF para unir varios PDFs, extraer rangos de paginas (ej. 1-5, 8, 12), rotar paginas o convertir imagenes PNG/JPG a PDF.',
-    '- Usa Respaldo y Restaurar (.json) para sincronizar resaltados, notas, marcadores y rachas entre Windows y tu Redmi Pad.',
+    '- Usa Google Drive o Respaldo (.json) para sincronizar resaltados, notas, marcadores y rachas entre Windows y tu celular o tablet Android.',
   ]);
-  p1.drawText('LumenPDF Desktop 2.0  |  Pagina 1 de 2', {
+  p1.drawText('LumenPDF Desktop 2.3  |  Pagina 1 de 2', {
     x: 205,
     y: 24,
     size: 9.5,
@@ -321,12 +321,13 @@ export async function generateWelcomeGuidePdfBytes(): Promise<Uint8Array> {
   }
 
   addWrappedSection(p2, 514, 'Atajos de teclado esenciales', [
-    '- Ctrl+O: Importar PDFs   |   Ctrl+F: Buscar en el PDF   |   Ctrl+Z / Ctrl+Y: Deshacer / Rehacer',
-    '- Ctrl + Rueda del mouse (o Ctrl++ / Ctrl+- / Ctrl+0): Zoom fluido',
+    '- Ctrl+O: Importar PDFs   |   Ctrl+F: Buscar con resaltado   |   Ctrl+P: Imprimir PDF',
+    '- Ctrl+Tab: Cambiar pestana   |   W: Ajustar al ancho   |   Shift+R: Rotar vista 90 grados',
+    '- Ctrl + Rueda del mouse (o Ctrl++ / Ctrl+- / Ctrl+0): Zoom fluido   |   Ctrl+Z / Y: Deshacer / Rehacer',
     '- V: Seleccionar texto   |   H: Resaltador   |   S: Linea recta   |   U: Subrayar   |   R: Recuadro',
     '- P: Lapiz   |   E: Borrador   |   N: Nota adhesiva   |   B: Marcador   |   F11: Pantalla completa',
   ]);
-  p2.drawText('LumenPDF Desktop 2.0  |  Pagina 2 de 2', {
+  p2.drawText('LumenPDF Desktop 2.3  |  Pagina 2 de 2', {
     x: 205,
     y: 24,
     size: 9.5,

@@ -19,6 +19,21 @@ fun LumenNavigation(
 ) {
   val app = LocalContext.current.applicationContext as LumenPdfApp
   val backStack = rememberNavBackStack(LibraryRoute)
+  val libraryVm: LibraryViewModel = viewModel(
+    factory = LibraryViewModel.factory(
+      repository = app.repository,
+      preferencesStore = app.preferencesStore,
+    ),
+  )
+
+  fun exitReaderToLibrary() {
+    if (backStack.size > 1) {
+      val popped = backStack.removeLastOrNull()
+      if (popped is ReaderRoute) {
+        libraryVm.syncIfAutoEnabled()
+      }
+    }
+  }
 
   LaunchedEffect(pendingOpenDocId) {
     if (pendingOpenDocId != null) {
@@ -35,19 +50,9 @@ fun LumenNavigation(
 
   NavDisplay(
     backStack = backStack,
-    onBack = {
-      if (backStack.size > 1) {
-        backStack.removeLastOrNull()
-      }
-    },
+    onBack = { exitReaderToLibrary() },
     entryProvider = entryProvider {
       entry<LibraryRoute> {
-        val libraryVm: LibraryViewModel = viewModel(
-          factory = LibraryViewModel.factory(
-            repository = app.repository,
-            preferencesStore = app.preferencesStore,
-          ),
-        )
         LibraryScreen(
           viewModel = libraryVm,
           onOpenDocument = { docId ->
@@ -69,11 +74,7 @@ fun LumenNavigation(
         )
         ReaderScreen(
           viewModel = readerVm,
-          onNavigateBack = {
-            if (backStack.size > 1) {
-              backStack.removeLastOrNull()
-            }
-          },
+          onNavigateBack = { exitReaderToLibrary() },
         )
       }
     },

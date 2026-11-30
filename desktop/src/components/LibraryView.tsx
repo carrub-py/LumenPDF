@@ -295,7 +295,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
 
-        {/* Reading Stats & Redmi Pad Sync Widget */}
+        {/* Reading Stats & Android Sync Widget */}
         <div
           onClick={() => setShowStatsModal(true)}
           style={{
@@ -321,7 +321,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             Hoy: {formatReadingDuration(stats.todaySeconds)} • Total: {formatReadingDuration(stats.totalSeconds)}
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--primary)', fontWeight: 600 }}>
-            Respaldo / Sync Redmi Pad →
+            Respaldo / Sync Android →
           </div>
         </div>
       </aside>
@@ -835,11 +835,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      {/* Stats & Redmi Pad Sync Backup Modal */}
+      {/* Stats & Android Sync Backup Modal */}
       {showStatsModal && (
         <div className="modal-backdrop" onClick={() => setShowStatsModal(false)}>
           <div className="modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>Estadísticas y Sincronización con Redmi Pad</h3>
+            <h3 style={{ marginTop: 0 }}>Estadísticas y Sincronización con Android</h3>
             <div
               style={{
                 padding: 14,
@@ -872,7 +872,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
             <p style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.5, marginTop: 0 }}>
-              El archivo de respaldo <code>.json</code> usa el <strong>mismo formato que LumenPDF 2.0 en tu Redmi Pad</strong>. Podés exportar tus marcas en la tablet (por Drive o cable) e importarlas acá, o al revés.
+              El archivo de respaldo <code>.json</code> usa el <strong>mismo formato que LumenPDF en Android (celular o tablet)</strong>. Podés exportar tus marcas en tu Android (por Drive o cable) e importarlas acá, o al revés.
             </p>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
               <button

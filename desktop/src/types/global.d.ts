@@ -42,6 +42,8 @@ export interface LumenDesktopBridge {
   savePdfDialog: (defaultName: string, bytes: Uint8Array) => Promise<string | null>;
   saveTextDialog: (defaultName: string, content: string, ext: 'json' | 'md') => Promise<string | null>;
   openJsonBackup: () => Promise<string | null>;
+  openPdfBytesForPrint: (suggestedName: string, bytes: Uint8Array) => Promise<boolean>;
+  getAppVersion: () => Promise<string>;
   revealFile: (filePath: string) => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
   getPendingLaunchFiles: () => Promise<PickedPdfInfo[]>;

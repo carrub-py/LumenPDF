@@ -1,0 +1,39 @@
+# Changelog — LumenPDF
+
+Todos los cambios relevantes de **LumenPDF (Android + Windows PC)** se documentan en este archivo.
+
+## [v2.3.0] — 2026-11-30
+
+### Windows Desktop (`desktop/`)
+- **Resaltado visual de búsqueda (`Ctrl+F`):** ahora cada coincidencia aparece iluminada directamente sobre el texto del PDF, con navegación anterior/siguiente y botón para limpiar.
+- **Corrección al reabrir PDFs en scroll vertical:** al volver a abrir un documento que estabas leyendo en una página avanzada, salta automáticamente a tu última página guardada sin reiniciarse a la página 1.
+- **Rotación de vista (`Shift+R`):** rotá cualquier PDF en incrementos de 90° (0° / 90° / 180° / 270°) manteniendo alineados los resaltados, notas y selección de texto.
+- **Ajuste rápido al ancho (`W`):** adapta el zoom automáticamente al ancho real de la ventana (tanto en página individual como en doble página).
+- **Impresión directa (`Ctrl+P`):** exporta las anotaciones al vuelo y abre el PDF listo para imprimir desde el menú de exportación o con `Ctrl+P`.
+- **Soporte para PDFs protegidos con contraseña:** diálogo integrado para desbloquear documentos cifrados e importarlos sin omitirlos.
+- **Persistencia de ventana y atajos de pestañas:** recuerda tamaño, posición y estado maximizado entre sesiones; navegá entre pestañas con `Ctrl+Tab`, `Ctrl+Shift+Tab` y `Ctrl+1..9`.
+- **Instalador Windows (`.exe`) con asociación `.pdf`:** además de la versión Portable ZIP, ahora se genera un instalador NSIS (`LumenPDF-v2.3.0-Windows-x64-Setup.exe`) con acceso directo y asociación de archivos `.pdf`.
+- **Textos y versión unificados (`v2.3.0`):** nomenclatura universal para sincronización con cualquier celular o tablet Android.
+
+### Android Universal (`android/`)
+- **Rotación de vista 90°/180°/270°:** nuevo botón en el menú del lector para girar páginas escaneadas o diapositivas apaisadas manteniendo los trazos y notas alineados en sus coordenadas reales.
+- **Sincronización automática con Google Drive al salir del lector:** al volver a la biblioteca después de leer o marcar, si tenés Drive vinculado y auto-sync activado, sube y fusiona tus últimos cambios en segundo plano.
+- **Mensaje claro para PDFs con contraseña:** detección limpia de `SecurityException` con aviso claro en español.
+- **Soporte opcional de firma Release por variables de entorno:** listo para firmar automáticamente desde GitHub Actions si configurás tu keystore en Secrets (con fallback instalable inmediato si no está configurado).
+
+### GitHub & Automatización
+- **Pipeline de Releases automáticos (`.github/workflows/release.yml`):** al subir cualquier tag `v*` (o ejecutarlo manualmente desde GitHub Actions), compila, prueba y publica automáticamente el Release con el APK Universal, el Instalador Windows `.exe`, el Portable `.zip` y `SHA256SUMS.txt`.
+- **CI mejorado:** caché de Gradle + verificación `lintVitalRelease` en cada push/PR, más `.gitattributes` para saltos de línea consistentes entre Windows y Linux.
+
+---
+
+## [v2.2.0] — 2026-11-27
+- **Compatibilidad Android Universal:** soporte desde Android 6.0 hasta Android 16 (`minSdk 23`, `targetSdk 36`), 4 arquitecturas (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), protección OOM en equipos con poca RAM y diseño adaptable para celulares y tablets.
+- **Sincronización bidireccional con Google Drive** en Android (SAF `lumen_sync.json`) y Windows PC (carpeta Drive/OneDrive + API REST v3 OAuth 2.0 + PKCE con cifrado DPAPI).
+- **Pomodoro directo en la barra superior** en ambas plataformas.
+
+---
+
+## [v2.0.0] — 2026-11-26
+- Lanzamiento inicial de **LumenPDF Desktop** para Windows (pestañas múltiples, Split-View, selección real de texto, exportación vectorial, Caja de Herramientas PDF, confort visual, TTS offline, Pomodoro).
+- Lanzamiento de **LumenPDF Android 2.0** con biblioteca, colecciones, confort visual, herramientas de marcado táctil, búsqueda, índice TOC, TTS offline y exportación anotada.

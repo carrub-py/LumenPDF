@@ -13,7 +13,11 @@ import {
 import {
   argbToHex,
   argbToRgba,
+  findSearchMatchRanges,
   normalizeRectPoints,
+  PageRotationDegrees,
+  rotatePointPageToView,
+  rotatePointViewToPage,
   snapStraightLine,
 } from '../utils/geometry';
 
@@ -29,6 +33,7 @@ interface PdfPageSurfaceProps {
   pageIndex: number;
   displayWidth: number;
   cropScale: number;
+  rotation?: PageRotationDegrees;
   readingTheme: ReadingTheme;
   activeTool: AnnotationTool;
   activeColorArgb: number;
@@ -56,6 +61,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
   pageIndex,
   displayWidth,
   cropScale,
+  rotation = 0,
   readingTheme,
   activeTool,
   activeColorArgb,
@@ -63,6 +69,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
   activeHighlighterAlpha,
   strokes,
   notes,
+  searchQuery,
   onCommitStroke,
   onEraseAt,
   onCreateNoteAt,
@@ -77,6 +84,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
 
   const [isVisible, setIsVisible] = useState(pageIndex < 3);
   const [aspectRatio, setAspectRatio] = useState(0.707);
+  const [textLayerVersion, setTextLayerVersion] = useState(0);
   const [livePoints, setLivePoints] = useState<NormalizedPoint[]>([]);
   const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
   const isDrawingRef = useRef(false);
@@ -114,7 +122,8 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
       try {
         const page = await pdfDoc.getPage(pageIndex + 1);
         if (cancelled) return;
-        const baseVp = page.getViewport({ scale: 1 });
+        const effectiveRot = ((page.rotate || 0) + rotation) % 360;
+        const baseVp = page.getViewport({ scale: 1, rotation: effectiveRot });
         const ratio = baseVp.width / Math.max(1, baseVp.height);
         setAspectRatio(ratio);
 
@@ -122,7 +131,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
         const cssScale = cssW / Math.max(1, baseVp.width);
         const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
         const renderScale = cssScale * dpr * Math.min(1.4, cropScale);
-        const renderVp = page.getViewport({ scale: renderScale });
+        const renderVp = page.getViewport({ scale: renderScale, rotation: effectiveRot });
 
         const canvas = pdfCanvasRef.current;
         if (!canvas || cancelled) return;
@@ -143,7 +152,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
           tlDiv.innerHTML = '';
           const textContent = await page.getTextContent();
           if (cancelled) return;
-          const cssVp = page.getViewport({ scale: cssScale });
+          const cssVp = page.getViewport({ scale: cssScale, rotation: effectiveRot });
           tlDiv.style.setProperty('--scale-factor', String(cssScale));
           textLayerInstance = new TextLayer({
             textContentSource: textContent,
@@ -151,6 +160,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
             viewport: cssVp,
           });
           await textLayerInstance.render();
+          if (!cancelled) setTextLayerVersion((v) => v + 1);
         }
       } catch {
         // Render cancelled during fast scroll/zoom
@@ -170,7 +180,51 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
         // Ignore cancellation
       }
     };
-  }, [pdfDoc, pageIndex, displayWidth, cropScale, isVisible]);
+  }, [pdfDoc, pageIndex, displayWidth, cropScale, rotation, isVisible]);
+
+  // Highlight active Ctrl+F search matches directly on the rendered PDF text layer
+  useEffect(() => {
+    const tlDiv = textLayerRef.current;
+    if (!tlDiv) return;
+    const spans = Array.from(tlDiv.querySelectorAll('span'));
+    const needle = (searchQuery || '').trim();
+    for (const span of spans) {
+      const orig = span.dataset.origText ?? span.textContent ?? '';
+      if (span.dataset.origText === undefined) {
+        span.dataset.origText = orig;
+      }
+      if (needle.length < 2) {
+        if (span.querySelector('mark.lumen-search-match')) {
+          span.textContent = orig;
+        }
+        continue;
+      }
+      const ranges = findSearchMatchRanges(orig, needle);
+      if (ranges.length === 0) {
+        if (span.querySelector('mark.lumen-search-match')) {
+          span.textContent = orig;
+        }
+        continue;
+      }
+      const frag = document.createDocumentFragment();
+      let cursor = 0;
+      for (const r of ranges) {
+        if (r.start > cursor) {
+          frag.appendChild(document.createTextNode(orig.slice(cursor, r.start)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'lumen-search-match';
+        mark.textContent = orig.slice(r.start, r.end);
+        frag.appendChild(mark);
+        cursor = r.end;
+      }
+      if (cursor < orig.length) {
+        frag.appendChild(document.createTextNode(orig.slice(cursor)));
+      }
+      span.textContent = '';
+      span.appendChild(frag);
+    }
+  }, [searchQuery, textLayerVersion]);
 
   // Draw persisted strokes + live drawing preview onto annotation canvas
   useEffect(() => {
@@ -250,7 +304,8 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     };
 
     for (const s of strokes) {
-      drawStroke(s.points, s.tool, s.colorArgb, s.widthNormalized, s.alpha);
+      const viewPts = rotation === 0 ? s.points : s.points.map((pt) => rotatePointPageToView(pt, rotation));
+      drawStroke(viewPts, s.tool, s.colorArgb, s.widthNormalized, s.alpha);
     }
 
     if (
@@ -272,6 +327,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     livePoints,
     displayWidth,
     displayHeight,
+    rotation,
     readingTheme,
     activeTool,
     activeColorArgb,
@@ -296,7 +352,8 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     if (!pt) return;
 
     if (activeTool === 'STICKY_NOTE') {
-      onCreateNoteAt(pageIndex, pt.x, pt.y);
+      const canonical = rotatePointViewToPage(pt, rotation);
+      onCreateNoteAt(pageIndex, canonical.x, canonical.y);
       return;
     }
 
@@ -305,7 +362,8 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     startPtRef.current = pt;
 
     if (activeTool === 'ERASER') {
-      onEraseAt(pageIndex, pt.x, pt.y);
+      const canonical = rotatePointViewToPage(pt, rotation);
+      onEraseAt(pageIndex, canonical.x, canonical.y);
     } else {
       setLivePoints([pt]);
     }
@@ -317,7 +375,8 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     if (!pt) return;
 
     if (activeTool === 'ERASER') {
-      onEraseAt(pageIndex, pt.x, pt.y);
+      const canonical = rotatePointViewToPage(pt, rotation);
+      onEraseAt(pageIndex, canonical.x, canonical.y);
       return;
     }
     const start = startPtRef.current || pt;
@@ -344,7 +403,9 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
       activeTool !== 'STICKY_NOTE' &&
       livePoints.length > 0
     ) {
-      onCommitStroke(pageIndex, livePoints);
+      const canonicalPts =
+        rotation === 0 ? livePoints : livePoints.map((p) => rotatePointViewToPage(p, rotation));
+      onCommitStroke(pageIndex, canonicalPts);
     }
     setLivePoints([]);
     startPtRef.current = null;
@@ -408,12 +469,11 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     if (!selectionBox) return;
     for (const line of selectionBox.lineRects) {
       const y = underlineOnly ? line.yBottom : line.yMid;
+      const p1 = rotatePointViewToPage({ x: line.x1, y }, rotation);
+      const p2 = rotatePointViewToPage({ x: line.x2, y }, rotation);
       onCommitStroke(
         pageIndex,
-        [
-          { x: line.x1, y },
-          { x: line.x2, y },
-        ],
+        [p1, p2],
         underlineOnly ? 'UNDERLINE_STRAIGHT' : 'HIGHLIGHTER_STRAIGHT',
         colorArgb,
         underlineOnly ? 0.0036 : line.heightNorm,
@@ -470,25 +530,28 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
         />
 
         {/* Sticky Note Pins */}
-        {notes.map((note) => (
-          <button
-            key={note.id}
-            type="button"
-            className="note-pin"
-            title={note.content}
-            style={{
-              left: `${note.normX * 100}%`,
-              top: `${note.normY * 100}%`,
-              background: argbToHex(note.colorArgb),
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClickNote(note);
-            }}
-          >
-            <StickyNoteIcon size={14} />
-          </button>
-        ))}
+        {notes.map((note) => {
+          const viewPos = rotatePointPageToView({ x: note.normX, y: note.normY }, rotation);
+          return (
+            <button
+              key={note.id}
+              type="button"
+              className="note-pin"
+              title={note.content}
+              style={{
+                left: `${viewPos.x * 100}%`,
+                top: `${viewPos.y * 100}%`,
+                background: argbToHex(note.colorArgb),
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClickNote(note);
+              }}
+            >
+              <StickyNoteIcon size={14} />
+            </button>
+          );
+        })}
 
         {/* Floating Text-Selection Action Bar */}
         {selectionBox && activeTool === 'TEXT_SELECT' && (
@@ -539,9 +602,13 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
               onClick={() => {
                 const first = selectionBox.lineRects[0];
                 const quote = `"${selectionBox.text.slice(0, 140)}"\n\n`;
+                const canonical = rotatePointViewToPage(
+                  { x: Math.min(0.92, first.x2 + 0.02), y: first.yMid },
+                  rotation,
+                );
                 window.getSelection()?.removeAllRanges();
                 setSelectionBox(null);
-                onCreateNoteAt(pageIndex, Math.min(0.92, first.x2 + 0.02), first.yMid, quote);
+                onCreateNoteAt(pageIndex, canonical.x, canonical.y, quote);
               }}
             >
               <StickyNoteIcon size={15} />

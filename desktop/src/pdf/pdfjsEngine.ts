@@ -8,16 +8,29 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
-export async function loadPdfDocument(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+export async function loadPdfDocument(
+  bytes: Uint8Array,
+  password?: string,
+): Promise<PDFDocumentProxy> {
   // Clone bytes so PDF.js worker transfer doesn't detach caller's buffer
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const task = pdfjsLib.getDocument({
     data: copy,
+    password: password || undefined,
     useSystemFonts: true,
     isEvalSupported: false,
   });
   return task.promise;
+}
+
+export function isPdfPasswordError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  return (
+    e.name === 'PasswordException' ||
+    (typeof e.message === 'string' && /password/i.test(e.message))
+  );
 }
 
 export async function generateCoverThumbnail(doc: PDFDocumentProxy): Promise<string | null> {

@@ -354,6 +354,13 @@ class LibraryViewModel(
     }
   }
 
+  fun syncIfAutoEnabled() {
+    val prefs = preferencesStore.state.value
+    if (!prefs.linkedDriveSyncUri.isNullOrBlank() && prefs.autoSyncOnOpen) {
+      syncLinkedDrive(silent = true)
+    }
+  }
+
   fun setAutoSyncOnOpen(enabled: Boolean) {
     preferencesStore.update { it.copy(autoSyncOnOpen = enabled) }
   }
