@@ -51,9 +51,16 @@ class ReaderPreferencesStore(context: Context) {
       },
       linkedDriveSyncUri = prefs.getString(KEY_LINKED_DRIVE_URI, null),
       linkedDriveSyncName = prefs.getString(KEY_LINKED_DRIVE_NAME, null),
+      linkedDrivePdfFolderUri = prefs.getString(KEY_LINKED_DRIVE_PDF_FOLDER_URI, null),
+      linkedDrivePdfFolderName = prefs.getString(KEY_LINKED_DRIVE_PDF_FOLDER_NAME, null),
       autoSyncOnOpen = prefs.getBoolean(KEY_AUTO_SYNC_ON_OPEN, true),
       lastDriveSyncAt = prefs.getLong(KEY_LAST_DRIVE_SYNC_AT, 0L),
       lastDriveSyncSummary = prefs.getString(KEY_LAST_DRIVE_SYNC_SUMMARY, null),
+      lastWifiHost = prefs.getString(KEY_LAST_WIFI_HOST, null),
+      lastWifiPort = prefs.getInt(KEY_LAST_WIFI_PORT, 47833),
+      lastWifiPin = prefs.getString(KEY_LAST_WIFI_PIN, null),
+      lastWifiDeviceName = prefs.getString(KEY_LAST_WIFI_DEVICE_NAME, null),
+      savedSignatureJson = prefs.getString(KEY_SAVED_SIGNATURE_JSON, null),
     )
   }
 
@@ -99,9 +106,16 @@ class ReaderPreferencesStore(context: Context) {
       )
       .putString(KEY_LINKED_DRIVE_URI, updated.linkedDriveSyncUri)
       .putString(KEY_LINKED_DRIVE_NAME, updated.linkedDriveSyncName)
+      .putString(KEY_LINKED_DRIVE_PDF_FOLDER_URI, updated.linkedDrivePdfFolderUri)
+      .putString(KEY_LINKED_DRIVE_PDF_FOLDER_NAME, updated.linkedDrivePdfFolderName)
       .putBoolean(KEY_AUTO_SYNC_ON_OPEN, updated.autoSyncOnOpen)
       .putLong(KEY_LAST_DRIVE_SYNC_AT, updated.lastDriveSyncAt)
       .putString(KEY_LAST_DRIVE_SYNC_SUMMARY, updated.lastDriveSyncSummary)
+      .putString(KEY_LAST_WIFI_HOST, updated.lastWifiHost)
+      .putInt(KEY_LAST_WIFI_PORT, updated.lastWifiPort)
+      .putString(KEY_LAST_WIFI_PIN, updated.lastWifiPin)
+      .putString(KEY_LAST_WIFI_DEVICE_NAME, updated.lastWifiDeviceName)
+      .putString(KEY_SAVED_SIGNATURE_JSON, updated.savedSignatureJson)
       .apply()
   }
 
@@ -133,8 +147,15 @@ class ReaderPreferencesStore(context: Context) {
     private const val KEY_APP_DARK_MODE = "app_dark_mode"
     private const val KEY_LINKED_DRIVE_URI = "linked_drive_sync_uri"
     private const val KEY_LINKED_DRIVE_NAME = "linked_drive_sync_name"
+    private const val KEY_LINKED_DRIVE_PDF_FOLDER_URI = "linked_drive_pdf_folder_uri"
+    private const val KEY_LINKED_DRIVE_PDF_FOLDER_NAME = "linked_drive_pdf_folder_name"
     private const val KEY_AUTO_SYNC_ON_OPEN = "auto_sync_on_open"
     private const val KEY_LAST_DRIVE_SYNC_AT = "last_drive_sync_at"
     private const val KEY_LAST_DRIVE_SYNC_SUMMARY = "last_drive_sync_summary"
+    private const val KEY_LAST_WIFI_HOST = "last_wifi_host"
+    private const val KEY_LAST_WIFI_PORT = "last_wifi_port"
+    private const val KEY_LAST_WIFI_PIN = "last_wifi_pin"
+    private const val KEY_LAST_WIFI_DEVICE_NAME = "last_wifi_device_name"
+    private const val KEY_SAVED_SIGNATURE_JSON = "saved_signature_json"
   }
 }

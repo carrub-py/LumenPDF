@@ -12,24 +12,33 @@ export type AnnotationTool =
   | 'RECTANGLE_BOX'
   | 'PEN'
   | 'ERASER'
-  | 'STICKY_NOTE';
+  | 'STICKY_NOTE'
+  | 'TEXT_BOX'
+  | 'SIGNATURE';
 
 export interface NormalizedPoint {
   x: number;
   y: number;
 }
 
+export interface SavedSignature {
+  strokes: NormalizedPoint[][];
+  updatedAt: number;
+}
+
 export interface AnnotationStroke {
   id: string;
   documentId: string;
   pageIndex: number;
-  tool: Exclude<AnnotationTool, 'TEXT_SELECT' | 'ERASER' | 'STICKY_NOTE'>;
-  colorArgb: number; // Signed 32-bit ARGB matching Android LumenPDF 2.0
+  tool: Exclude<AnnotationTool, 'TEXT_SELECT' | 'ERASER' | 'STICKY_NOTE' | 'TEXT_BOX' | 'SIGNATURE'>;
+  colorArgb: number; // Signed 32-bit ARGB matching Android LumenPDF
   widthNormalized: number;
   alpha: number;
   points: NormalizedPoint[];
   createdAt: number;
 }
+
+export type NoteDisplayKind = 'PIN' | 'TEXT';
 
 export interface StickyNote {
   id: string;
@@ -39,6 +48,7 @@ export interface StickyNote {
   normY: number;
   colorArgb: number;
   content: string;
+  kind?: NoteDisplayKind;
   createdAt: number;
   updatedAt: number;
 }
@@ -134,6 +144,9 @@ export interface LumenDatabaseState {
   readingDays: Record<string, number>;
   preferences: ReaderPreferences;
   syncConfig?: SyncConfig;
+  watchedFolders?: string[];
+  wifiSyncEnabled?: boolean;
+  savedSignature?: SavedSignature | null;
 }
 
 // 100% schema-compatible with Android LumenPDF 2.0 BackupManager.kt
@@ -174,6 +187,7 @@ export interface LumenBackupPayload {
     normY: number;
     colorArgb: number;
     content: string;
+    kind?: NoteDisplayKind;
     createdAt: number;
     updatedAt: number;
   }>;
@@ -252,4 +266,7 @@ export const EMPTY_DB_STATE: LumenDatabaseState = {
   readingDays: {},
   preferences: DEFAULT_PREFERENCES,
   syncConfig: DEFAULT_SYNC_CONFIG,
+  watchedFolders: [],
+  wifiSyncEnabled: true,
+  savedSignature: null,
 };

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.lumenpdf.reader.data.LumenDatabaseHelper
 import com.lumenpdf.reader.data.LumenRepository
 import com.lumenpdf.reader.data.ReaderPreferencesStore
+import com.lumenpdf.reader.data.WifiSyncClient
 import com.lumenpdf.reader.model.AnnotatedPageSummary
 import com.lumenpdf.reader.model.AnnotationStroke
 import com.lumenpdf.reader.model.AnnotationTool
@@ -27,6 +28,7 @@ import com.lumenpdf.reader.model.StickyNote
 import com.lumenpdf.reader.model.TocItem
 import com.lumenpdf.reader.pdf.AnnotationGeometry
 import com.lumenpdf.reader.pdf.PdfAnnotationExporter
+import com.lumenpdf.reader.pdf.PdfPasswordRequiredException
 import com.lumenpdf.reader.pdf.PdfRenderEngine
 import com.lumenpdf.reader.pdf.PdfTextAndTocEngine
 import com.lumenpdf.reader.pdf.PdfTtsController
@@ -47,6 +49,7 @@ import kotlinx.coroutines.withContext
 
 sealed interface UndoAction {
   data class AddStroke(val stroke: AnnotationStroke) : UndoAction
+  data class AddStrokesBatch(val strokes: List<AnnotationStroke>) : UndoAction
   data class RemoveStroke(val stroke: AnnotationStroke) : UndoAction
   data class ClearPage(val pageIndex: Int, val removedStrokes: List<AnnotationStroke>) : UndoAction
 }
@@ -58,6 +61,8 @@ data class ReaderUiState(
   val pageDimensions: Map<Int, PageDimension> = emptyMap(),
   val cropInsets: ContentCropInsets = ContentCropInsets(),
   val isLoading: Boolean = true,
+  val needsPassword: Boolean = false,
+  val passwordError: String? = null,
   val errorMessage: String? = null,
   val isAnnotationMode: Boolean = false,
   val strokesByPage: Map<Int, List<AnnotationStroke>> = emptyMap(),
@@ -132,9 +137,14 @@ class ReaderViewModel(
     loadDocument()
   }
 
-  private fun loadDocument() {
+  fun unlockWithPassword(password: String) {
+    if (password.isEmpty()) return
+    loadDocument(password = password)
+  }
+
+  private fun loadDocument(password: String? = null) {
     viewModelScope.launch {
-      _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+      _uiState.update { it.copy(isLoading = true, errorMessage = null, passwordError = null) }
       val doc = repository.getDocumentById(documentId)
       if (doc == null) {
         _uiState.update {
@@ -144,20 +154,33 @@ class ReaderViewModel(
       }
 
       val openResult = withContext(Dispatchers.IO) {
-        PdfRenderEngine.openDocument(appContext, doc)
+        PdfRenderEngine.openDocument(appContext, doc, password = password)
       }
       openResult.onFailure { err ->
-        _uiState.update {
-          it.copy(
-            document = doc,
-            isLoading = false,
-            errorMessage = err.message ?: "No se pudo abrir el archivo PDF.",
-          )
+        if (err is PdfPasswordRequiredException) {
+          _uiState.update {
+            it.copy(
+              document = doc,
+              isLoading = false,
+              needsPassword = true,
+              passwordError = if (password != null) err.message else null,
+            )
+          }
+        } else {
+          _uiState.update {
+            it.copy(
+              document = doc,
+              isLoading = false,
+              needsPassword = false,
+              errorMessage = err.message ?: "No se pudo abrir el archivo PDF.",
+            )
+          }
         }
         return@launch
       }
 
       val engine = openResult.getOrThrow()
+      _renderEngine.value?.close()
       _renderEngine.value = engine
 
       val dims = engine.preloadInitialDimensions(limit = 50)
@@ -173,6 +196,8 @@ class ReaderViewModel(
           currentPage = safePage,
           pageDimensions = dims,
           isLoading = false,
+          needsPassword = false,
+          passwordError = null,
           strokesByPage = strokes,
           notesByPage = notes,
           bookmarks = bookmarks,
@@ -606,7 +631,11 @@ class ReaderViewModel(
     if (rawPoints.isEmpty()) return
     val prefs = _uiState.value.preferences
     val tool = prefs.activeTool
-    if (tool == AnnotationTool.ERASER || tool == AnnotationTool.STICKY_NOTE) return
+    if (tool == AnnotationTool.ERASER ||
+      tool == AnnotationTool.STICKY_NOTE ||
+      tool == AnnotationTool.TEXT_BOX ||
+      tool == AnnotationTool.SIGNATURE
+    ) return
 
     val processedPoints = when (tool) {
       AnnotationTool.HIGHLIGHTER_STRAIGHT,
@@ -706,6 +735,17 @@ class ReaderViewModel(
           repository.refreshLibrary()
         }
       }
+      is UndoAction.AddStrokesBatch -> {
+        for (stroke in action.strokes) {
+          applyRemoveStrokeLocally(stroke)
+        }
+        viewModelScope.launch {
+          for (stroke in action.strokes) {
+            repository.deleteStroke(stroke.id)
+          }
+          repository.refreshLibrary()
+        }
+      }
       is UndoAction.RemoveStroke -> {
         applyAddStrokeLocally(action.stroke)
         viewModelScope.launch {
@@ -735,6 +775,17 @@ class ReaderViewModel(
         applyAddStrokeLocally(action.stroke)
         viewModelScope.launch {
           repository.saveStroke(action.stroke)
+          repository.refreshLibrary()
+        }
+      }
+      is UndoAction.AddStrokesBatch -> {
+        for (stroke in action.strokes) {
+          applyAddStrokeLocally(stroke)
+        }
+        viewModelScope.launch {
+          for (stroke in action.strokes) {
+            repository.saveStroke(stroke)
+          }
           repository.refreshLibrary()
         }
       }
@@ -791,7 +842,44 @@ class ReaderViewModel(
     }
   }
 
-  // --- Sticky Notes ---
+  // --- Saved Handwritten Signature ---
+
+  fun hasSavedSignature(): Boolean =
+    AnnotationGeometry.decodeSignatureTemplate(_uiState.value.preferences.savedSignatureJson).isNotEmpty()
+
+  fun saveSignatureTemplate(strokes: List<List<NormalizedPoint>>) {
+    val encoded = AnnotationGeometry.encodeSignatureTemplate(strokes)
+    preferencesStore.update { it.copy(savedSignatureJson = encoded.ifBlank { null }) }
+    _uiState.update { it.copy(snackbarMessage = "Firma guardada. Tocá el PDF en modo Firma para estamparla.") }
+  }
+
+  fun deleteSavedSignature() {
+    preferencesStore.update { it.copy(savedSignatureJson = null) }
+    _uiState.update { it.copy(snackbarMessage = "Firma eliminada") }
+  }
+
+  fun stampSavedSignatureAt(pageIndex: Int, normX: Float, normY: Float) {
+    val template = AnnotationGeometry.decodeSignatureTemplate(_uiState.value.preferences.savedSignatureJson)
+    if (template.isEmpty()) return
+    val stamped = AnnotationGeometry.stampSignatureStrokes(
+      templateStrokes = template,
+      centerX = normX,
+      centerY = normY,
+      documentId = documentId,
+      pageIndex = pageIndex,
+    )
+    if (stamped.isEmpty()) return
+    undoStack.addLast(UndoAction.AddStrokesBatch(stamped))
+    redoStack.clear()
+    for (s in stamped) applyAddStrokeLocally(s)
+    _uiState.update { it.copy(snackbarMessage = "Firma estampada (podés deshacer)") }
+    viewModelScope.launch {
+      for (s in stamped) repository.saveStroke(s)
+      repository.refreshLibrary()
+    }
+  }
+
+  // --- Sticky Notes & Inline Free Text Boxes ---
 
   fun saveStickyNote(
     pageIndex: Int,
@@ -800,6 +888,7 @@ class ReaderViewModel(
     content: String,
     colorArgb: Int,
     existingNoteId: String? = null,
+    kind: String = "PIN",
   ) {
     val trimmed = content.trim()
     if (trimmed.isEmpty()) return
@@ -817,6 +906,7 @@ class ReaderViewModel(
       content = trimmed,
       createdAt = existing?.createdAt ?: now,
       updatedAt = now,
+      kind = existing?.kind ?: if (kind == "TEXT") "TEXT" else "PIN",
     )
 
     _uiState.update { state ->
@@ -923,6 +1013,72 @@ class ReaderViewModel(
       notesByPage = st.notesByPage,
       strokesByPage = st.strokesByPage,
     )
+  }
+
+  fun exportAnkiCsvToUri(destinationUri: Uri) {
+    val st = _uiState.value
+    if (st.notesByPage.isEmpty() && st.bookmarks.isEmpty()) {
+      _uiState.update { it.copy(snackbarMessage = "Agregá primero notas o marcadores para exportar a Anki.") }
+      return
+    }
+    val csv = AnnotationGeometry.buildAnkiFlashcardsCsv(
+      documentTitle = st.document?.title ?: "Documento PDF",
+      bookmarks = st.bookmarks,
+      notesByPage = st.notesByPage,
+    )
+    viewModelScope.launch {
+      val result = withContext(Dispatchers.IO) {
+        runCatching {
+          appContext.contentResolver.openOutputStream(destinationUri)?.use { out ->
+            out.write(csv.toByteArray(Charsets.UTF_8))
+          } ?: throw IllegalStateException("No se pudo guardar el archivo CSV.")
+        }
+      }
+      _uiState.update {
+        it.copy(
+          snackbarMessage = result.fold(
+            onSuccess = { "Flashcards para Anki (.csv) guardadas correctamente" },
+            onFailure = { err -> "Error al exportar CSV: ${err.message}" },
+          ),
+        )
+      }
+    }
+  }
+
+  fun sendCurrentPageToPcViaWifi() {
+    val doc = _uiState.value.document ?: return
+    val currentPage = _uiState.value.currentPage
+    val prefs = _uiState.value.preferences
+    val host = prefs.lastWifiHost
+    val port = prefs.lastWifiPort
+    val pin = prefs.lastWifiPin
+    if (host.isNullOrBlank() || pin.isNullOrBlank()) {
+      _uiState.update {
+        it.copy(snackbarMessage = "Conectá primero tu PC en el botón Wi-Fi de la biblioteca.")
+      }
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(snackbarMessage = "Enviando a la PC por Wi-Fi...") }
+      repository.updateProgress(doc.id, currentPage, _uiState.value.pageCount)
+      val bytes = repository.readDocumentPdfBytes(doc)
+      if (bytes != null) {
+        WifiSyncClient.uploadPdfBytes(host, port, pin, doc.title, bytes)
+      }
+      val localJson = repository.buildCurrentBackupJson()
+      WifiSyncClient.syncBidirectionally(host, port, pin, localJson).onSuccess { ex ->
+        repository.applyRemoteBackupJson(ex.mergedBackupJson)
+      }
+      val handoff = WifiSyncClient.sendHandoffToPc(host, port, pin, doc.title, currentPage)
+      _uiState.update {
+        it.copy(
+          snackbarMessage = handoff.fold(
+            onSuccess = { "Abierto en tu PC: ${doc.title} (Pág. ${currentPage + 1})" },
+            onFailure = { err -> "Error Wi-Fi con PC: ${err.message}" },
+          ),
+        )
+      }
+    }
   }
 
   fun exportAnnotatedPdfToUri(destinationUri: Uri) {

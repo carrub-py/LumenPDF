@@ -50,7 +50,14 @@ interface PdfPageSurfaceProps {
     widthOverride?: number,
   ) => void;
   onEraseAt: (pageIndex: number, normX: number, normY: number) => void;
-  onCreateNoteAt: (pageIndex: number, normX: number, normY: number, initialText?: string) => void;
+  onCreateNoteAt: (
+    pageIndex: number,
+    normX: number,
+    normY: number,
+    initialText?: string,
+    kind?: 'PIN' | 'TEXT',
+  ) => void;
+  onStampSignatureAt?: (pageIndex: number, normX: number, normY: number) => void;
   onClickNote: (note: StickyNote) => void;
   onCopiedText?: () => void;
   registerPageEl?: (pageIndex: number, el: HTMLDivElement | null) => void;
@@ -73,6 +80,7 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
   onCommitStroke,
   onEraseAt,
   onCreateNoteAt,
+  onStampSignatureAt,
   onClickNote,
   onCopiedText,
   registerPageEl,
@@ -312,7 +320,9 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
       livePoints.length > 0 &&
       activeTool !== 'TEXT_SELECT' &&
       activeTool !== 'ERASER' &&
-      activeTool !== 'STICKY_NOTE'
+      activeTool !== 'STICKY_NOTE' &&
+      activeTool !== 'TEXT_BOX' &&
+      activeTool !== 'SIGNATURE'
     ) {
       drawStroke(
         livePoints,
@@ -351,9 +361,15 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     const pt = toNormalized(e.clientX, e.clientY);
     if (!pt) return;
 
-    if (activeTool === 'STICKY_NOTE') {
+    if (activeTool === 'STICKY_NOTE' || activeTool === 'TEXT_BOX') {
       const canonical = rotatePointViewToPage(pt, rotation);
-      onCreateNoteAt(pageIndex, canonical.x, canonical.y);
+      onCreateNoteAt(pageIndex, canonical.x, canonical.y, undefined, activeTool === 'TEXT_BOX' ? 'TEXT' : 'PIN');
+      return;
+    }
+
+    if (activeTool === 'SIGNATURE') {
+      const canonical = rotatePointViewToPage(pt, rotation);
+      onStampSignatureAt?.(pageIndex, canonical.x, canonical.y);
       return;
     }
 
@@ -401,6 +417,8 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
       activeTool !== 'ERASER' &&
       activeTool !== 'TEXT_SELECT' &&
       activeTool !== 'STICKY_NOTE' &&
+      activeTool !== 'TEXT_BOX' &&
+      activeTool !== 'SIGNATURE' &&
       livePoints.length > 0
     ) {
       const canonicalPts =
@@ -529,9 +547,30 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
           onMouseUp={handleTextMouseUp}
         />
 
-        {/* Sticky Note Pins */}
+        {/* Sticky Note Pins & Inline Free Text Boxes */}
         {notes.map((note) => {
           const viewPos = rotatePointPageToView({ x: note.normX, y: note.normY }, rotation);
+          if (note.kind === 'TEXT') {
+            return (
+              <button
+                key={note.id}
+                type="button"
+                className="inline-text-box"
+                title="Clic para editar o borrar cuadro de texto"
+                style={{
+                  left: `${viewPos.x * 100}%`,
+                  top: `${viewPos.y * 100}%`,
+                  borderColor: argbToHex(note.colorArgb),
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClickNote(note);
+                }}
+              >
+                {note.content}
+              </button>
+            );
+          }
           return (
             <button
               key={note.id}

@@ -283,4 +283,127 @@ object AnnotationGeometry {
       appendLine("Todavía no hay marcadores, notas ni resaltados guardados en este documento.")
     }
   }.trim()
+
+  private fun escapeCsvCell(text: String): String {
+    val cleaned = text.replace("\r\n", "\n").trim()
+    return if (cleaned.contains('"') || cleaned.contains(',') || cleaned.contains('\n')) {
+      "\"${cleaned.replace("\"", "\"\"")}\""
+    } else {
+      cleaned
+    }
+  }
+
+  /**
+   * Builds an Anki-compatible UTF-8 CSV (with BOM) from sticky notes, inline text notes, and named bookmarks.
+   */
+  fun buildAnkiFlashcardsCsv(
+    documentTitle: String,
+    bookmarks: List<PdfBookmark>,
+    notesByPage: Map<Int, List<StickyNote>>,
+  ): String {
+    val tagBase = documentTitle
+      .replace(Regex("[^a-zA-Z0-9]+"), "_")
+      .trim('_')
+      .take(32)
+      .ifEmpty { "LumenPDF" }
+
+    val rows = mutableListOf("Front,Back,Tags")
+    val allNotes = notesByPage.values.flatten().sortedWith(compareBy<StickyNote> { it.pageIndex }.thenBy { it.createdAt })
+    for (note in allNotes) {
+      val raw = note.content.trim()
+      if (raw.isEmpty()) continue
+      var front = "$documentTitle — Pág. ${note.pageIndex + 1}"
+      var back = raw
+      val quoteMatch = Regex("^\"([\\s\\S]+?)\"\\s*\\n+([\\s\\S]+)$").find(raw)
+      if (quoteMatch != null) {
+        front = quoteMatch.groupValues[1].trim()
+        back = "${quoteMatch.groupValues[2].trim()} (Pág. ${note.pageIndex + 1})"
+      } else if (raw.contains("::")) {
+        val idx = raw.indexOf("::")
+        front = raw.substring(0, idx).trim()
+        back = raw.substring(idx + 2).trim()
+      } else if (raw.contains("\n")) {
+        val lines = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.size >= 2) {
+          front = lines.first()
+          back = lines.drop(1).joinToString("\n")
+        }
+      }
+      rows.add(
+        "${escapeCsvCell(front)},${escapeCsvCell(back)},${escapeCsvCell("LumenPDF $tagBase pag_${note.pageIndex + 1}")}",
+      )
+    }
+
+    val genericPageRe = Regex("^p[aá]gina\\s+\\d+$", RegexOption.IGNORE_CASE)
+    bookmarks.sortedBy { it.pageIndex }.forEach { bm ->
+      val label = bm.label.trim()
+      if (label.isNotEmpty() && !genericPageRe.matches(label)) {
+        rows.add(
+          "${escapeCsvCell("$documentTitle: $label")},${escapeCsvCell("Revisar página ${bm.pageIndex + 1}")},${escapeCsvCell("LumenPDF $tagBase marcador")}",
+        )
+      }
+    }
+    return "\uFEFF" + rows.joinToString("\n")
+  }
+
+  /** Serializes a multi-stroke normalized signature template into a compact string for preferences. */
+  fun encodeSignatureTemplate(strokes: List<List<NormalizedPoint>>): String {
+    return strokes.filter { it.isNotEmpty() }.joinToString("|") { curve ->
+      curve.joinToString(";") { pt ->
+        String.format(Locale.US, "%.4f,%.4f", pt.x.coerceIn(0f, 1f), pt.y.coerceIn(0f, 1f))
+      }
+    }
+  }
+
+  fun decodeSignatureTemplate(encoded: String?): List<List<NormalizedPoint>> {
+    if (encoded.isNullOrBlank()) return emptyList()
+    return encoded.split("|").mapNotNull { curveStr ->
+      val pts = curveStr.split(";").mapNotNull { pair ->
+        val parts = pair.split(",")
+        if (parts.size == 2) {
+          val x = parts[0].toFloatOrNull()
+          val y = parts[1].toFloatOrNull()
+          if (x != null && y != null) NormalizedPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f)) else null
+        } else {
+          null
+        }
+      }
+      pts.takeIf { it.isNotEmpty() }
+    }
+  }
+
+  fun stampSignatureStrokes(
+    templateStrokes: List<List<NormalizedPoint>>,
+    centerX: Float,
+    centerY: Float,
+    documentId: String,
+    pageIndex: Int,
+    colorArgb: Int = 0xFF111827.toInt(),
+    boxWidthNorm: Float = 0.24f,
+    boxHeightNorm: Float = 0.085f,
+    nowMs: Long = System.currentTimeMillis(),
+  ): List<AnnotationStroke> {
+    val halfW = boxWidthNorm * 0.5f
+    val halfH = boxHeightNorm * 0.5f
+    return templateStrokes.mapIndexedNotNull { idx, rawPts ->
+      if (rawPts.isEmpty()) return@mapIndexedNotNull null
+      val mapped = rawPts.map { p ->
+        NormalizedPoint(
+          x = (centerX - halfW + p.x * boxWidthNorm).coerceIn(0.005f, 0.995f),
+          y = (centerY - halfH + p.y * boxHeightNorm).coerceIn(0.005f, 0.995f),
+        )
+      }
+      AnnotationStroke(
+        id = java.util.UUID.randomUUID().toString(),
+        documentId = documentId,
+        pageIndex = pageIndex,
+        tool = AnnotationTool.PEN,
+        colorArgb = colorArgb,
+        widthNormalized = 0.0032f,
+        alpha = 1.0f,
+        points = mapped,
+        createdAt = nowMs + idx,
+      )
+    }
+  }
 }

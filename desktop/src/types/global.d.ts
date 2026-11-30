@@ -26,6 +26,30 @@ export interface GoogleDriveAuthStatus {
   savedClientId: string;
 }
 
+export interface WifiServerStatus {
+  running: boolean;
+  ip: string;
+  allIps: string[];
+  port: number;
+  pin: string;
+  deviceName: string;
+  activeDocTitle: string | null;
+  activeDocPage: number;
+  connectedClientsCount: number;
+  lastPeerEvent: string | null;
+  error: string | null;
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  error: string | null;
+}
+
 export interface LumenDesktopBridge {
   loadState: () => Promise<LumenDatabaseState | null>;
   saveState: (state: LumenDatabaseState) => Promise<boolean>;
@@ -40,7 +64,7 @@ export interface LumenDesktopBridge {
   saveThumbnail: (docId: string, dataUrl: string) => Promise<boolean>;
   readThumbnail: (docId: string) => Promise<string | null>;
   savePdfDialog: (defaultName: string, bytes: Uint8Array) => Promise<string | null>;
-  saveTextDialog: (defaultName: string, content: string, ext: 'json' | 'md') => Promise<string | null>;
+  saveTextDialog: (defaultName: string, content: string, ext: 'json' | 'md' | 'csv') => Promise<string | null>;
   openJsonBackup: () => Promise<string | null>;
   openPdfBytesForPrint: (suggestedName: string, bytes: Uint8Array) => Promise<boolean>;
   getAppVersion: () => Promise<string>;
@@ -73,6 +97,39 @@ export interface LumenDesktopBridge {
   ) => Promise<{ uploadedPdfCount: number }>;
   openExternal: (url: string) => Promise<boolean>;
   onSyncFolderChanged: (callback: (folderPath: string) => void) => () => void;
+
+  wifiGetStatus: () => Promise<WifiServerStatus>;
+  wifiToggle: (enabled: boolean) => Promise<WifiServerStatus>;
+  wifiRegeneratePin: () => Promise<WifiServerStatus>;
+  wifiUpdateSnapshot: (
+    docs: Array<{
+      id: string;
+      title: string;
+      filePath: string;
+      pageCount: number;
+      currentPage: number;
+      fileSizeBytes: number;
+    }>,
+    currentTitle: string | null,
+    currentPage: number,
+  ) => Promise<boolean>;
+  wifiSendMergeResponse: (reqId: string, mergedJson: string) => Promise<boolean>;
+  onWifiMergeRequest: (
+    callback: (payload: { reqId: string; remoteBackupJson: string | null }) => void,
+  ) => () => void;
+  onWifiPdfReceived: (
+    callback: (payload: PickedPdfInfo & { openNow?: boolean; pageIndex?: number }) => void,
+  ) => () => void;
+  onWifiHandoffOpen: (
+    callback: (payload: { title: string; pageIndex: number }) => void,
+  ) => () => void;
+
+  pickWatchedFolder: () => Promise<string | null>;
+  setWatchedFolders: (folders: string[]) => Promise<boolean>;
+  scanWatchedFolders: (folders: string[]) => Promise<PickedPdfInfo[]>;
+  onWatchedFolderPdfs: (callback: (files: PickedPdfInfo[]) => void) => () => void;
+
+  checkForUpdates: () => Promise<UpdateCheckResult>;
 }
 
 declare global {

@@ -1,7 +1,9 @@
 package com.lumenpdf.reader.ui.library
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -11,6 +13,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -70,6 +75,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -109,10 +118,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lumenpdf.reader.data.UpdateChecker
+import com.lumenpdf.reader.data.WifiPeerInfo
+import com.lumenpdf.reader.data.WifiSyncClient
 import com.lumenpdf.reader.model.LibrarySort
 import com.lumenpdf.reader.model.PdfCollection
 import com.lumenpdf.reader.model.PdfDocumentRecord
@@ -130,11 +144,13 @@ fun LibraryScreen(
   onOpenDocument: (String) -> Unit,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
   val effectiveDark = uiState.appDarkMode ?: isSystemInDarkTheme()
 
   var showNewCollectionDialog by remember { mutableStateOf(false) }
   var showStatsBackupDialog by remember { mutableStateOf(false) }
+  var showWifiSyncDialog by remember { mutableStateOf(false) }
   var docToRename by remember { mutableStateOf<PdfDocumentRecord?>(null) }
   var docToMove by remember { mutableStateOf<PdfDocumentRecord?>(null) }
   var docToInspect by remember { mutableStateOf<PdfDocumentRecord?>(null) }
@@ -180,6 +196,12 @@ fun LibraryScreen(
     contract = ActivityResultContracts.CreateDocument("application/json"),
   ) { uri ->
     if (uri != null) viewModel.linkAndSyncDriveUri(uri)
+  }
+
+  val linkDrivePdfFolderLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) viewModel.linkDrivePdfFolder(uri)
   }
 
   LaunchedEffect(uiState.statusMessage) {
@@ -231,6 +253,10 @@ fun LibraryScreen(
             onSortChange = viewModel::onSortChange,
             onToggleViewMode = viewModel::toggleViewMode,
             onToggleDarkMode = { viewModel.toggleAppTheme(effectiveDark) },
+            onOpenWifiSync = {
+              showWifiSyncDialog = true
+              viewModel.discoverWifiPcs()
+            },
             onOpenStatsBackup = { showStatsBackupDialog = true },
             onImportPdfs = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
             onImportFolder = { folderPickerLauncher.launch(null) },
@@ -288,6 +314,7 @@ fun LibraryScreen(
                   collectionName = uiState.collections.find { it.id == doc.collectionId }?.name,
                   onClick = { onOpenDocument(doc.id) },
                   onToggleFavorite = { viewModel.toggleFavorite(doc) },
+                  onSendToPc = { viewModel.sendDocumentToPcViaWifi(doc) },
                   onInspect = { docToInspect = doc },
                   onRename = { docToRename = doc },
                   onMove = { docToMove = doc },
@@ -319,6 +346,7 @@ fun LibraryScreen(
                   collectionName = uiState.collections.find { it.id == doc.collectionId }?.name,
                   onClick = { onOpenDocument(doc.id) },
                   onToggleFavorite = { viewModel.toggleFavorite(doc) },
+                  onSendToPc = { viewModel.sendDocumentToPcViaWifi(doc) },
                   onInspect = { docToInspect = doc },
                   onRename = { docToRename = doc },
                   onMove = { docToMove = doc },
@@ -334,6 +362,35 @@ fun LibraryScreen(
 
   // --- Dialogs ---
 
+  if (showWifiSyncDialog) {
+    WifiSyncDialog(
+      uiState = uiState,
+      onDismiss = { showWifiSyncDialog = false },
+      onDiscoverPeers = viewModel::discoverWifiPcs,
+      onSyncFull = { host, port, pin, syncPdfs ->
+        viewModel.syncWithWifiPc(
+          host = host,
+          port = port,
+          pin = pin,
+          syncPdfsBothWays = syncPdfs,
+          handoffFromPcOpenDoc = null,
+        )
+      },
+      onContinueFromPc = { host, port, pin ->
+        viewModel.syncWithWifiPc(
+          host = host,
+          port = port,
+          pin = pin,
+          syncPdfsBothWays = true,
+          handoffFromPcOpenDoc = { docId ->
+            showWifiSyncDialog = false
+            onOpenDocument(docId)
+          },
+        )
+      },
+    )
+  }
+
   if (showStatsBackupDialog) {
     StatsAndBackupDialog(
       uiState = uiState,
@@ -345,8 +402,18 @@ fun LibraryScreen(
       onCreateNewDriveFile = {
         createNewDriveSyncLauncher.launch("lumen_sync.json")
       },
+      onLinkDrivePdfFolder = {
+        linkDrivePdfFolderLauncher.launch(null)
+      },
+      onUnlinkDrivePdfFolder = viewModel::unlinkDrivePdfFolder,
       onAutoSyncChange = viewModel::setAutoSyncOnOpen,
       onUnlinkDrive = viewModel::unlinkDriveSync,
+      onCheckUpdates = viewModel::checkForUpdatesManual,
+      onOpenDownloadUrl = { url ->
+        runCatching {
+          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+      },
       onExportBackup = {
         showStatsBackupDialog = false
         val dateStr = AnnotationGeometry.todayDayKey()
@@ -497,7 +564,7 @@ private fun TabletSidebar(
       Spacer(Modifier.width(12.dp))
       Column {
         Text(
-          text = "LumenPDF 2.3",
+          text = "LumenPDF 2.4",
           style = MaterialTheme.typography.titleLarge,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -775,6 +842,7 @@ private fun LibraryTopToolbar(
   onSortChange: (LibrarySort) -> Unit,
   onToggleViewMode: () -> Unit,
   onToggleDarkMode: () -> Unit,
+  onOpenWifiSync: () -> Unit,
   onOpenStatsBackup: () -> Unit,
   onImportPdfs: () -> Unit,
   onImportFolder: () -> Unit,
@@ -800,6 +868,32 @@ private fun LibraryTopToolbar(
           color = MaterialTheme.colorScheme.onBackground,
           modifier = Modifier.weight(1f),
         )
+
+        Surface(
+          color = if (uiState.lastWifiHost != null) {
+            MaterialTheme.colorScheme.primaryContainer
+          } else {
+            MaterialTheme.colorScheme.surfaceVariant
+          },
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onOpenWifiSync() },
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+          ) {
+            Icon(
+              imageVector = if (uiState.isSyncingWifi) Icons.Rounded.Sync else Icons.Rounded.Wifi,
+              contentDescription = "Wi-Fi Sync PC",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(text = "Wi-Fi", style = MaterialTheme.typography.labelSmall)
+          }
+        }
 
         Surface(
           color = if (uiState.linkedDriveSyncUri != null) {
@@ -939,6 +1033,36 @@ private fun LibraryTopToolbar(
       shape = RoundedCornerShape(14.dp),
       modifier = Modifier.weight(1f),
     )
+
+    // Direct Wi-Fi LAN Sync & Handoff Pill
+    Surface(
+      color = if (uiState.lastWifiHost != null) {
+        MaterialTheme.colorScheme.primaryContainer
+      } else {
+        MaterialTheme.colorScheme.surfaceVariant
+      },
+      shape = RoundedCornerShape(14.dp),
+      modifier = Modifier
+        .clip(RoundedCornerShape(14.dp))
+        .clickable { onOpenWifiSync() },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+      ) {
+        Icon(
+          imageVector = if (uiState.isSyncingWifi) Icons.Rounded.Sync else Icons.Rounded.Wifi,
+          contentDescription = "Wi-Fi Sync directo con PC",
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+          text = if (uiState.isSyncingWifi) "Wi-Fi..." else "Wi-Fi PC",
+          style = MaterialTheme.typography.labelMedium,
+        )
+      }
+    }
 
     // Direct Google Drive Sync Status Pill in Library Toolbar
     Surface(
@@ -1161,6 +1285,7 @@ private fun PdfGridCard(
   collectionName: String?,
   onClick: () -> Unit,
   onToggleFavorite: () -> Unit,
+  onSendToPc: () -> Unit,
   onInspect: () -> Unit,
   onRename: () -> Unit,
   onMove: () -> Unit,
@@ -1282,6 +1407,10 @@ private fun PdfGridCard(
               expanded = showMenu,
               isFavorite = doc.isFavorite,
               onDismiss = { showMenu = false },
+              onSendToPc = {
+                showMenu = false
+                onSendToPc()
+              },
               onInspect = {
                 showMenu = false
                 onInspect()
@@ -1353,6 +1482,7 @@ private fun PdfListRow(
   collectionName: String?,
   onClick: () -> Unit,
   onToggleFavorite: () -> Unit,
+  onSendToPc: () -> Unit,
   onInspect: () -> Unit,
   onRename: () -> Unit,
   onMove: () -> Unit,
@@ -1427,6 +1557,10 @@ private fun PdfListRow(
           expanded = showMenu,
           isFavorite = doc.isFavorite,
           onDismiss = { showMenu = false },
+          onSendToPc = {
+            showMenu = false
+            onSendToPc()
+          },
           onInspect = {
             showMenu = false
             onInspect()
@@ -1458,6 +1592,7 @@ private fun DocumentOverflowMenu(
   expanded: Boolean,
   isFavorite: Boolean,
   onDismiss: () -> Unit,
+  onSendToPc: () -> Unit,
   onInspect: () -> Unit,
   onToggleFavorite: () -> Unit,
   onRename: () -> Unit,
@@ -1465,6 +1600,11 @@ private fun DocumentOverflowMenu(
   onDelete: () -> Unit,
 ) {
   DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    DropdownMenuItem(
+      text = { Text("Continuar en PC (Wi-Fi)") },
+      leadingIcon = { Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.primary) },
+      onClick = onSendToPc,
+    )
     DropdownMenuItem(
       text = { Text("Detalles del PDF") },
       leadingIcon = { Icon(Icons.Outlined.Info, null) },
@@ -1499,25 +1639,215 @@ private fun DocumentOverflowMenu(
 }
 
 @Composable
+private fun WifiSyncDialog(
+  uiState: LibraryUiState,
+  onDismiss: () -> Unit,
+  onDiscoverPeers: () -> Unit,
+  onSyncFull: (String, Int, String, Boolean) -> Unit,
+  onContinueFromPc: (String, Int, String) -> Unit,
+) {
+  var hostInput by remember { mutableStateOf(uiState.lastWifiHost.orEmpty()) }
+  var portInput by remember { mutableStateOf(uiState.lastWifiPort.toString()) }
+  var pinInput by remember { mutableStateOf(uiState.lastWifiPin.orEmpty()) }
+  var syncPdfs by remember { mutableStateOf(true) }
+
+  LaunchedEffect(uiState.discoveredWifiPeers) {
+    val first = uiState.discoveredWifiPeers.firstOrNull()
+    if (first != null && hostInput.isBlank()) {
+      hostInput = first.ip
+      portInput = first.port.toString()
+    }
+  }
+
+  val activePeer: WifiPeerInfo? = uiState.discoveredWifiPeers.firstOrNull { it.ip == hostInput.trim() }
+    ?: uiState.discoveredWifiPeers.firstOrNull()
+  val resolvedPort = portInput.trim().toIntOrNull() ?: WifiSyncClient.DEFAULT_HTTP_PORT
+  val canConnect = hostInput.isNotBlank() && pinInput.trim().length >= 4 && !uiState.isSyncingWifi
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Text("Sincronización Wi-Fi con PC")
+      }
+    },
+    text = {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
+        Text(
+          text = "Sincronizá PDFs, marcas y continuá leyendo donde quedaste en tu PC sin usar Drive ni internet (misma red Wi-Fi).",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Discovered PCs on local Wi-Fi
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("PCs detectadas en tu Wi-Fi", style = MaterialTheme.typography.labelLarge)
+              TextButton(onClick = onDiscoverPeers, enabled = !uiState.isDiscoveringWifi) {
+                Text(if (uiState.isDiscoveringWifi) "Buscando..." else "Buscar")
+              }
+            }
+            if (uiState.isDiscoveringWifi) {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Escaneando red local...", style = MaterialTheme.typography.bodySmall)
+              }
+            } else if (uiState.discoveredWifiPeers.isEmpty()) {
+              Text(
+                text = "No se detectó automáticamente todavía. Abrí LumenPDF PC en la misma red o escribí la IP abajo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              uiState.discoveredWifiPeers.forEach { peer ->
+                val selected = hostInput.trim() == peer.ip
+                Surface(
+                  color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                      hostInput = peer.ip
+                      portInput = peer.port.toString()
+                    },
+                ) {
+                  Column(modifier = Modifier.padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Icon(Icons.Rounded.Computer, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                      Spacer(Modifier.width(6.dp))
+                      Text("${peer.deviceName} (${peer.ip})", style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (!peer.activeDocTitle.isNullOrBlank()) {
+                      Text(
+                        text = "Leyendo: ${peer.activeDocTitle} (Pág. ${peer.activeDocPage + 1})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          OutlinedTextField(
+            value = hostInput,
+            onValueChange = { hostInput = it },
+            label = { Text("IP de la PC") },
+            placeholder = { Text("192.168.1.42") },
+            singleLine = true,
+            modifier = Modifier.weight(1.4f),
+          )
+          OutlinedTextField(
+            value = pinInput,
+            onValueChange = { pinInput = it.filter { ch -> ch.isDigit() }.take(4) },
+            label = { Text("PIN (4 díg.)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text("Transferir también archivos PDF nuevos", style = MaterialTheme.typography.bodySmall)
+          Switch(checked = syncPdfs, onCheckedChange = { syncPdfs = it })
+        }
+
+        if (activePeer?.activeDocTitle != null) {
+          Button(
+            onClick = { onContinueFromPc(hostInput.trim(), resolvedPort, pinInput.trim()) },
+            enabled = canConnect,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = if (uiState.isSyncingWifi) "Transfiriendo..." else "Continuar: ${activePeer.activeDocTitle}",
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        } else {
+          OutlinedButton(
+            onClick = { onContinueFromPc(hostInput.trim(), resolvedPort, pinInput.trim()) },
+            enabled = canConnect,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Continuar PDF abierto en PC")
+          }
+        }
+
+        Button(
+          onClick = { onSyncFull(hostInput.trim(), resolvedPort, pinInput.trim(), syncPdfs) },
+          enabled = canConnect,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(if (uiState.isSyncingWifi) "Sincronizando..." else "Sincronizar biblioteca y PDFs ahora")
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("Cerrar") }
+    },
+  )
+}
+
+@Composable
 private fun StatsAndBackupDialog(
   uiState: LibraryUiState,
   onDismiss: () -> Unit,
   onSyncDriveNow: () -> Unit,
   onLinkExistingDrive: () -> Unit,
   onCreateNewDriveFile: () -> Unit,
+  onLinkDrivePdfFolder: () -> Unit,
+  onUnlinkDrivePdfFolder: () -> Unit,
   onAutoSyncChange: (Boolean) -> Unit,
   onUnlinkDrive: () -> Unit,
+  onCheckUpdates: () -> Unit,
+  onOpenDownloadUrl: (String) -> Unit,
   onExportBackup: () -> Unit,
   onImportBackup: () -> Unit,
 ) {
   val stats = uiState.readingStats
   val isDriveLinked = !uiState.linkedDriveSyncUri.isNullOrBlank()
+  val hasDrivePdfFolder = !uiState.linkedDrivePdfFolderUri.isNullOrBlank()
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Estadísticas y Sync Google Drive") },
+    title = { Text("Estadísticas, Drive y Updates") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
           shape = RoundedCornerShape(14.dp),
@@ -1584,7 +1914,7 @@ private fun StatsAndBackupDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
-                Text("Auto-sincronizar al abrir", style = MaterialTheme.typography.bodySmall)
+                Text("Auto-sincronizar al abrir y salir", style = MaterialTheme.typography.bodySmall)
                 Switch(checked = uiState.autoSyncOnOpen, onCheckedChange = onAutoSyncChange)
               }
               TextButton(onClick = onUnlinkDrive, modifier = Modifier.align(Alignment.End)) {
@@ -1606,6 +1936,69 @@ private fun StatsAndBackupDialog(
                 Spacer(Modifier.width(6.dp))
                 Text("Crear lumen_sync.json en Drive")
               }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+            // Linked Drive PDFs folder (auto-import new PDFs from Drive!)
+            if (hasDrivePdfFolder) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Carpeta PDFs: ${uiState.linkedDrivePdfFolderName ?: "Vinculada"}",
+                  style = MaterialTheme.typography.bodySmall,
+                  modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onUnlinkDrivePdfFolder) {
+                  Text("Quitar", color = MaterialTheme.colorScheme.error)
+                }
+              }
+            } else {
+              OutlinedButton(onClick = onLinkDrivePdfFolder, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Vincular carpeta de PDFs en Drive", style = MaterialTheme.typography.labelMedium)
+              }
+            }
+          }
+        }
+
+        // In-App GitHub Update Checker Card
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            val upd = uiState.updateInfo
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.SystemUpdateAlt, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = if (upd?.hasUpdate == true) {
+                  "¡Nueva versión v${upd.latestVersion} disponible!"
+                } else {
+                  "LumenPDF v${UpdateChecker.CURRENT_VERSION}"
+                },
+                style = MaterialTheme.typography.titleSmall,
+              )
+            }
+            if (upd?.hasUpdate == true) {
+              Button(
+                onClick = { onOpenDownloadUrl(upd.apkDownloadUrl ?: upd.releaseUrl) },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text("Descargar APK v${upd.latestVersion}")
+              }
+            }
+            OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
+              Text("Buscar actualizaciones en GitHub", style = MaterialTheme.typography.labelMedium)
             }
           }
         }
@@ -1747,7 +2140,7 @@ private fun LibraryEmptyState(
         text = if (hasSearch) {
           "Probá con otro nombre o limpiá el filtro."
         } else {
-          "Agregá tus PDFs o una carpeta completa de tu tablet para empezar a leer y subrayar con los dedos."
+          "Agregá tus PDFs o una carpeta completa de tu dispositivo para empezar a leer y subrayar con los dedos."
         },
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

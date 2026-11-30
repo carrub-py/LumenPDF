@@ -6,19 +6,40 @@ import {
   CloudOff,
   CloudUpload,
   ExternalLink,
+  FolderPlus,
   FolderSync,
   HelpCircle,
+  KeyRound,
   RefreshCw,
+  Trash2,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { SyncConfig } from '../types/lumen';
-import type { DetectedCloudFolder, GoogleDriveAuthStatus } from '../types/global';
+import type {
+  DetectedCloudFolder,
+  GoogleDriveAuthStatus,
+  UpdateCheckResult,
+  WifiServerStatus,
+} from '../types/global';
 
-type SyncTab = 'FOLDER' | 'GDRIVE_API' | 'MANUAL';
+export type SyncHubTab = 'WIFI' | 'FOLDER' | 'GDRIVE_API' | 'WATCHED' | 'MANUAL';
 
 interface DriveSyncModalProps {
+  initialTab?: SyncHubTab;
   syncConfig: SyncConfig;
   isSyncing: boolean;
+  wifiSyncEnabled: boolean;
+  wifiStatus: WifiServerStatus | null;
+  watchedFolders: string[];
+  updateInfo: UpdateCheckResult | null;
+  onToggleWifiSync: (enabled: boolean) => Promise<void>;
+  onRegenerateWifiPin: () => Promise<void>;
+  onAddWatchedFolder: () => Promise<void>;
+  onRemoveWatchedFolder: (folder: string) => void;
+  onScanWatchedFoldersNow: () => Promise<void>;
+  onCheckUpdatesNow: () => Promise<void>;
   onUpdateSyncConfig: (patch: Partial<SyncConfig>) => void;
   onRunSyncNow: (overrideConfig?: Partial<SyncConfig>) => Promise<void>;
   onExportBackup: () => void;
@@ -28,8 +49,19 @@ interface DriveSyncModalProps {
 }
 
 export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
+  initialTab,
   syncConfig,
   isSyncing,
+  wifiSyncEnabled,
+  wifiStatus,
+  watchedFolders,
+  updateInfo,
+  onToggleWifiSync,
+  onRegenerateWifiPin,
+  onAddWatchedFolder,
+  onRemoveWatchedFolder,
+  onScanWatchedFoldersNow,
+  onCheckUpdatesNow,
   onUpdateSyncConfig,
   onRunSyncNow,
   onExportBackup,
@@ -37,8 +69,8 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
   onNotify,
   onClose,
 }) => {
-  const [tab, setTab] = useState<SyncTab>(
-    syncConfig.mode === 'GOOGLE_DRIVE_API' ? 'GDRIVE_API' : 'FOLDER',
+  const [tab, setTab] = useState<SyncHubTab>(
+    initialTab || (syncConfig.mode === 'GOOGLE_DRIVE_API' ? 'GDRIVE_API' : 'WIFI'),
   );
   const [detectedFolders, setDetectedFolders] = useState<DetectedCloudFolder[]>([]);
   const [gdriveStatus, setGdriveStatus] = useState<GoogleDriveAuthStatus>({
@@ -121,10 +153,10 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
           <div>
             <h2 style={{ margin: 0, fontSize: 19, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Cloud size={20} color="var(--primary)" /> Sincronización con Google Drive
+              <Wifi size={20} color="var(--primary)" /> Sincronización Wi-Fi, Drive y Carpetas
             </h2>
             <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'var(--text-muted)' }}>
-              Sincronizá tus resaltados, notas, marcadores, PDFs y racha entre PC y Android (celular o tablet).
+              Sincronizá PDFs, marcas, notas y continuá leyendo entre Windows PC y Android por Wi-Fi local o Google Drive.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -183,29 +215,231 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
         </div>
 
         {/* Mode Tabs */}
-        <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 16, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`chip ${tab === 'WIFI' ? 'active' : ''}`}
+            onClick={() => setTab('WIFI')}
+          >
+            <Wifi size={14} /> Wi-Fi Local (Directo)
+          </button>
           <button
             type="button"
             className={`chip ${tab === 'FOLDER' ? 'active' : ''}`}
             onClick={() => setTab('FOLDER')}
           >
-            <FolderSync size={14} /> Carpeta Drive / OneDrive (Más fácil)
+            <FolderSync size={14} /> Carpeta Drive
           </button>
           <button
             type="button"
             className={`chip ${tab === 'GDRIVE_API' ? 'active' : ''}`}
             onClick={() => setTab('GDRIVE_API')}
           >
-            <Cloud size={14} /> Google Drive Directo (Nube API)
+            <Cloud size={14} /> Drive API
+          </button>
+          <button
+            type="button"
+            className={`chip ${tab === 'WATCHED' ? 'active' : ''}`}
+            onClick={() => setTab('WATCHED')}
+          >
+            <FolderPlus size={14} /> Carpetas vigiladas ({watchedFolders.length})
           </button>
           <button
             type="button"
             className={`chip ${tab === 'MANUAL' ? 'active' : ''}`}
             onClick={() => setTab('MANUAL')}
           >
-            <CloudUpload size={14} /> Archivo manual (.json)
+            <CloudUpload size={14} /> .json / Updates
           </button>
         </div>
+
+        {/* TAB 0: Direct Local Wi-Fi LAN Sync & Live Handoff */}
+        {tab === 'WIFI' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div
+              style={{
+                padding: 14,
+                borderRadius: 14,
+                background: 'var(--surface-2)',
+                border: `1px solid ${wifiStatus?.running ? 'rgba(76, 217, 140, 0.4)' : 'var(--border)'}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {wifiStatus?.running ? (
+                    <Wifi size={18} color="var(--success)" />
+                  ) : (
+                    <WifiOff size={18} color="var(--text-muted)" />
+                  )}
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>
+                      {wifiStatus?.running
+                        ? `Servidor Wi-Fi activo (${wifiStatus.deviceName})`
+                        : 'Servidor Wi-Fi detenido'}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      Transferí PDFs, marcas y continuá leyendo directo por tu red Wi-Fi sin Drive ni internet.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={`btn ${wifiSyncEnabled ? 'btn-danger' : 'btn-primary'}`}
+                  onClick={() => onToggleWifiSync(!wifiSyncEnabled)}
+                >
+                  {wifiSyncEnabled ? 'Desactivar' : 'Activar Wi-Fi'}
+                </button>
+              </div>
+
+              {wifiStatus?.running && (
+                <>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: 10,
+                      padding: 12,
+                      borderRadius: 12,
+                      background: 'var(--bg)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                        Dirección local (auto-detectable)
+                      </div>
+                      <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--primary)', marginTop: 2 }}>
+                        {wifiStatus.ip}:{wifiStatus.port}
+                      </div>
+                      {wifiStatus.allIps.length > 1 && (
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                          Otras IPs: {wifiStatus.allIps.slice(1).join(', ')}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                          PIN de emparejamiento
+                        </div>
+                        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '4px', marginTop: 1 }}>
+                          {wifiStatus.pin}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Generar nuevo PIN de 4 dígitos"
+                        onClick={onRegenerateWifiPin}
+                      >
+                        <KeyRound size={16} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {wifiStatus.activeDocTitle && (
+                    <div style={{ fontSize: 12.5, color: 'var(--text)' }}>
+                      Listo para continuar en tu tablet/celu:{' '}
+                      <strong style={{ color: 'var(--primary)' }}>
+                        {wifiStatus.activeDocTitle} (Pág. {wifiStatus.activeDocPage + 1})
+                      </strong>
+                    </div>
+                  )}
+
+                  {wifiStatus.lastPeerEvent && (
+                    <div style={{ fontSize: 12, color: 'var(--success)' }}>
+                      Última actividad: {wifiStatus.lastPeerEvent}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {wifiStatus?.error && (
+                <div style={{ fontSize: 12, color: 'var(--danger)' }}>Error: {wifiStatus.error}</div>
+              )}
+            </div>
+
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.55 }}>
+              <strong>Cómo usarlo en 2 pasos:</strong>
+              <ol style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                <li>Conectá tu PC y tu Android/tablet a la misma red Wi-Fi.</li>
+                <li>
+                  En <strong>LumenPDF Android</strong>, tocá el ícono <strong>Wi-Fi</strong> en la barra superior:
+                  tu PC aparece automáticamente. Ingresá el <strong>PIN</strong> una sola vez y tocá{' '}
+                  <strong>Sincronizar por Wi-Fi</strong> o <strong>Continuar desde PC</strong>.
+                </li>
+              </ol>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: Watched Local Folders */}
+        {tab === 'WATCHED' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              Elegí carpetas locales (por ejemplo <strong>Descargas</strong> o <strong>Facultad</strong>). Cada vez
+              que guardes un PDF nuevo en esas carpetas, aparecerá automáticamente en tu biblioteca de LumenPDF.
+            </p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="btn btn-primary" onClick={onAddWatchedFolder}>
+                <FolderPlus size={15} /> Agregar carpeta vigilada
+              </button>
+              {watchedFolders.length > 0 && (
+                <button type="button" className="btn" onClick={onScanWatchedFoldersNow}>
+                  <RefreshCw size={14} /> Escanear ahora
+                </button>
+              )}
+            </div>
+            {watchedFolders.length === 0 ? (
+              <div
+                style={{
+                  padding: 16,
+                  borderRadius: 12,
+                  background: 'var(--surface-2)',
+                  fontSize: 12.5,
+                  color: 'var(--text-muted)',
+                  textAlign: 'center',
+                }}
+              >
+                Todavía no hay carpetas vigiladas configuradas.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {watchedFolders.map((folder) => (
+                  <div
+                    key={folder}
+                    style={{
+                      padding: '9px 12px',
+                      borderRadius: 10,
+                      background: 'var(--surface-2)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {folder}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 28, height: 28, color: 'var(--danger)' }}
+                      title="Dejar de vigilar"
+                      onClick={() => onRemoveWatchedFolder(folder)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* TAB 1: Automatic Cloud Folder Sync */}
         {tab === 'FOLDER' && (
@@ -516,6 +750,44 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
               >
                 <CloudDownload size={16} /> Importar respaldo (.json)
               </button>
+            </div>
+
+            <div
+              style={{
+                marginTop: 4,
+                padding: 12,
+                borderRadius: 12,
+                background: 'var(--surface-2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <div style={{ fontSize: 12.5 }}>
+                <div style={{ fontWeight: 600 }}>Actualizaciones de LumenPDF</div>
+                <div style={{ color: 'var(--text-muted)' }}>
+                  {updateInfo?.hasUpdate
+                    ? `¡Nueva versión v${updateInfo.latestVersion} disponible!`
+                    : `Versión actual: v${updateInfo?.currentVersion || '2.4.0'}`}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {updateInfo?.hasUpdate && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() =>
+                      window.lumenApi.openExternal(updateInfo.downloadUrl || updateInfo.releaseUrl)
+                    }
+                  >
+                    <ExternalLink size={14} /> Descargar v{updateInfo.latestVersion}
+                  </button>
+                )}
+                <button type="button" className="btn" onClick={onCheckUpdatesNow}>
+                  <RefreshCw size={14} /> Buscar updates
+                </button>
+              </div>
             </div>
           </div>
         )}

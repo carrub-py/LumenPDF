@@ -66,6 +66,7 @@ data class BackupNote(
   val content: String,
   val createdAt: Long,
   val updatedAt: Long,
+  val kind: String = "PIN",
 )
 
 @Serializable
@@ -149,6 +150,7 @@ object BackupSerializer {
           content = it.content,
           createdAt = it.createdAt,
           updatedAt = it.updatedAt,
+          kind = if (it.kind == "TEXT") "TEXT" else "PIN",
         )
       },
       bookmarks = bookmarks.map {
@@ -230,6 +232,7 @@ object BackupSerializer {
             content = n.content,
             createdAt = n.createdAt,
             updatedAt = n.updatedAt,
+            kind = if (n.kind == "TEXT") "TEXT" else "PIN",
           ),
         )
         annotationsRestored++

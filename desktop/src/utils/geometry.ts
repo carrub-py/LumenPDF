@@ -297,6 +297,129 @@ export function computeReadingStats(state: LumenDatabaseState, todayKey = todayD
   };
 }
 
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function escapeCsvCell(text: string): string {
+  const cleaned = text.replace(/\r\n/g, '\n').trim();
+  if (/[",\n]/.test(cleaned)) {
+    return `"${cleaned.replace(/"/g, '""')}"`;
+  }
+  return cleaned;
+}
+
+/**
+ * Generates an Anki-ready UTF-8 CSV (Front, Back, Tags) from sticky notes & bookmarks.
+ * If a note starts with a quoted passage ("...") followed by a comment, the quote becomes Front and comment Back.
+ */
+export function buildAnkiFlashcardsCsv(
+  documentTitle: string,
+  bookmarks: PdfBookmark[],
+  notes: StickyNote[],
+): string {
+  const tagBase = documentTitle
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32) || 'LumenPDF';
+
+  const rows: string[] = ['Front,Back,Tags'];
+
+  const sortedNotes = [...notes].sort((a, b) => a.pageIndex - b.pageIndex || a.createdAt - b.createdAt);
+  for (const note of sortedNotes) {
+    const raw = note.content.trim();
+    if (!raw) continue;
+    let front = `${documentTitle} — Pág. ${note.pageIndex + 1}`;
+    let back = raw;
+
+    const quoteMatch = raw.match(/^"([\s\S]+?)"\s*\n+([\s\S]+)$/);
+    if (quoteMatch) {
+      front = quoteMatch[1].trim();
+      back = `${quoteMatch[2].trim()} (Pág. ${note.pageIndex + 1})`;
+    } else if (raw.includes('::')) {
+      const idx = raw.indexOf('::');
+      front = raw.slice(0, idx).trim();
+      back = raw.slice(idx + 2).trim();
+    } else if (raw.includes('\n')) {
+      const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (lines.length >= 2) {
+        front = lines[0];
+        back = lines.slice(1).join('\n');
+      }
+    }
+    rows.push(
+      `${escapeCsvCell(front)},${escapeCsvCell(back)},${escapeCsvCell(`LumenPDF ${tagBase} pag_${note.pageIndex + 1}`)}`,
+    );
+  }
+
+  const sortedBms = [...bookmarks].sort((a, b) => a.pageIndex - b.pageIndex);
+  for (const bm of sortedBms) {
+    const label = bm.label.trim();
+    if (!label || /^p[aá]gina\s+\d+$/i.test(label)) continue;
+    rows.push(
+      `${escapeCsvCell(`${documentTitle}: ${label}`)},${escapeCsvCell(`Revisar página ${bm.pageIndex + 1}`)},${escapeCsvCell(`LumenPDF ${tagBase} marcador`)}`,
+    );
+  }
+
+  return '\uFEFF' + rows.join('\n');
+}
+
+/**
+ * Stamps a saved normalized signature template onto a page as standard PEN AnnotationStrokes
+ * so signatures sync seamlessly with Android, Drive, Wi-Fi, Undo, Eraser, and vector PDF export.
+ */
+export function stampSignatureStrokes(
+  templateStrokes: NormalizedPoint[][],
+  centerX: number,
+  centerY: number,
+  documentId: string,
+  pageIndex: number,
+  colorArgb: number,
+  boxWidthNorm = 0.24,
+  boxHeightNorm = 0.085,
+  nowMs = Date.now(),
+): AnnotationStroke[] {
+  const halfW = boxWidthNorm * 0.5;
+  const halfH = boxHeightNorm * 0.5;
+  const clamp = (v: number) => Math.max(0.005, Math.min(0.995, v));
+  const out: AnnotationStroke[] = [];
+  templateStrokes.forEach((rawPts, idx) => {
+    if (!rawPts.length) return;
+    const mapped = rawPts.map((p) => ({
+      x: clamp(centerX - halfW + p.x * boxWidthNorm),
+      y: clamp(centerY - halfH + p.y * boxHeightNorm),
+    }));
+    out.push({
+      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sig-${nowMs}-${idx}`,
+      documentId,
+      pageIndex,
+      tool: 'PEN',
+      colorArgb,
+      widthNormalized: 0.0032,
+      alpha: 1,
+      points: mapped,
+      createdAt: nowMs + idx,
+    });
+  });
+  return out;
+}
+
 export function buildStudyNotesSummaryText(
   documentTitle: string,
   bookmarks: PdfBookmark[],
@@ -454,6 +577,7 @@ export function mergeRedmiPadBackup(
       normY: n.normY,
       colorArgb: n.colorArgb,
       content: n.content,
+      kind: n.kind === 'TEXT' ? 'TEXT' : 'PIN',
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
     });

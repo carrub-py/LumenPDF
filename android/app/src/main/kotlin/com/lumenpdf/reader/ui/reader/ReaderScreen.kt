@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -56,9 +58,11 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -66,7 +70,9 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Rotate90DegreesCw
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +98,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,11 +111,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -116,8 +128,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lumenpdf.reader.MainActivity
 import com.lumenpdf.reader.model.AnnotationTool
 import com.lumenpdf.reader.model.DockPosition
+import com.lumenpdf.reader.model.NormalizedPoint
 import com.lumenpdf.reader.model.ReadingMode
 import com.lumenpdf.reader.model.StickyNote
+import com.lumenpdf.reader.pdf.AnnotationGeometry
 import com.lumenpdf.reader.pdf.PdfColorFilters
 import com.lumenpdf.reader.ui.theme.LumenMarkerPalette
 import kotlin.math.abs
@@ -132,6 +146,13 @@ private data class NoteDraft(
   val normX: Float,
   val normY: Float,
   val existingNote: StickyNote? = null,
+  val kind: String = "PIN",
+)
+
+private data class SignatureSpot(
+  val pageIndex: Int,
+  val normX: Float,
+  val normY: Float,
 )
 
 @Composable
@@ -154,6 +175,8 @@ fun ReaderScreen(
   var showExportMenu by remember { mutableStateOf(false) }
   var showJumpDialog by remember { mutableStateOf(false) }
   var showClearConfirm by remember { mutableStateOf(false) }
+  var showSignatureDialog by remember { mutableStateOf(false) }
+  var pendingSignatureSpot by remember { mutableStateOf<SignatureSpot?>(null) }
   var activeNoteDraft by remember { mutableStateOf<NoteDraft?>(null) }
 
   var showBrightnessHud by remember { mutableStateOf(false) }
@@ -167,6 +190,14 @@ fun ReaderScreen(
   ) { uri ->
     if (uri != null) {
       viewModel.exportAnnotatedPdfToUri(uri)
+    }
+  }
+
+  val saveAnkiLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/csv"),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.exportAnkiCsvToUri(uri)
     }
   }
 
@@ -354,6 +385,57 @@ fun ReaderScreen(
           }
         }
 
+        uiState.needsPassword -> {
+          var pwd by remember { mutableStateOf("") }
+          Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+            Surface(
+              shape = RoundedCornerShape(20.dp),
+              color = MaterialTheme.colorScheme.surface,
+              tonalElevation = 6.dp,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(22.dp),
+              ) {
+                Icon(
+                  Icons.Rounded.Lock,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(36.dp),
+                )
+                Text("PDF protegido con contraseña", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  text = uiState.document?.title.orEmpty(),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                OutlinedTextField(
+                  value = pwd,
+                  onValueChange = { pwd = it },
+                  label = { Text("Contraseña") },
+                  visualTransformation = PasswordVisualTransformation(),
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+                uiState.passwordError?.let { err ->
+                  Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                  TextButton(onClick = onNavigateBack) { Text("Volver") }
+                  Button(
+                    onClick = { viewModel.unlockWithPassword(pwd) },
+                    enabled = pwd.isNotEmpty(),
+                  ) { Text("Desbloquear PDF") }
+                }
+              }
+            }
+          }
+        }
+
         uiState.errorMessage != null -> {
           Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -486,11 +568,19 @@ fun ReaderScreen(
                         notes = uiState.notesByPage[pageIdx].orEmpty(),
                         onCommitStroke = { pts -> viewModel.commitStroke(pageIdx, pts) },
                         onEraseAt = { nx, ny -> viewModel.eraseAtPoint(pageIdx, nx, ny) },
-                        onTapNewNote = { nx, ny ->
-                          activeNoteDraft = NoteDraft(pageIdx, nx, ny, existingNote = null)
+                        onTapNewNote = { nx, ny, kind ->
+                          activeNoteDraft = NoteDraft(pageIdx, nx, ny, existingNote = null, kind = kind)
+                        },
+                        onTapSignature = { nx, ny ->
+                          if (viewModel.hasSavedSignature()) {
+                            viewModel.stampSavedSignatureAt(pageIdx, nx, ny)
+                          } else {
+                            pendingSignatureSpot = SignatureSpot(pageIdx, nx, ny)
+                            showSignatureDialog = true
+                          }
                         },
                         onClickNote = { note ->
-                          activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note)
+                          activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note, kind = note.kind)
                         },
                         modifier = Modifier.fillMaxWidth(),
                       )
@@ -532,11 +622,19 @@ fun ReaderScreen(
                         notes = uiState.notesByPage[pageIdx].orEmpty(),
                         onCommitStroke = { pts -> viewModel.commitStroke(pageIdx, pts) },
                         onEraseAt = { nx, ny -> viewModel.eraseAtPoint(pageIdx, nx, ny) },
-                        onTapNewNote = { nx, ny ->
-                          activeNoteDraft = NoteDraft(pageIdx, nx, ny, existingNote = null)
+                        onTapNewNote = { nx, ny, kind ->
+                          activeNoteDraft = NoteDraft(pageIdx, nx, ny, existingNote = null, kind = kind)
+                        },
+                        onTapSignature = { nx, ny ->
+                          if (viewModel.hasSavedSignature()) {
+                            viewModel.stampSavedSignatureAt(pageIdx, nx, ny)
+                          } else {
+                            pendingSignatureSpot = SignatureSpot(pageIdx, nx, ny)
+                            showSignatureDialog = true
+                          }
                         },
                         onClickNote = { note ->
-                          activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note)
+                          activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note, kind = note.kind)
                         },
                         modifier = Modifier.fillMaxHeight(),
                       )
@@ -581,11 +679,19 @@ fun ReaderScreen(
                         notes = uiState.notesByPage[leftPage].orEmpty(),
                         onCommitStroke = { pts -> viewModel.commitStroke(leftPage, pts) },
                         onEraseAt = { nx, ny -> viewModel.eraseAtPoint(leftPage, nx, ny) },
-                        onTapNewNote = { nx, ny ->
-                          activeNoteDraft = NoteDraft(leftPage, nx, ny, existingNote = null)
+                        onTapNewNote = { nx, ny, kind ->
+                          activeNoteDraft = NoteDraft(leftPage, nx, ny, existingNote = null, kind = kind)
+                        },
+                        onTapSignature = { nx, ny ->
+                          if (viewModel.hasSavedSignature()) {
+                            viewModel.stampSavedSignatureAt(leftPage, nx, ny)
+                          } else {
+                            pendingSignatureSpot = SignatureSpot(leftPage, nx, ny)
+                            showSignatureDialog = true
+                          }
                         },
                         onClickNote = { note ->
-                          activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note)
+                          activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note, kind = note.kind)
                         },
                         modifier = Modifier.weight(1f),
                       )
@@ -608,11 +714,19 @@ fun ReaderScreen(
                           notes = uiState.notesByPage[rightPage].orEmpty(),
                           onCommitStroke = { pts -> viewModel.commitStroke(rightPage, pts) },
                           onEraseAt = { nx, ny -> viewModel.eraseAtPoint(rightPage, nx, ny) },
-                          onTapNewNote = { nx, ny ->
-                            activeNoteDraft = NoteDraft(rightPage, nx, ny, existingNote = null)
+                          onTapNewNote = { nx, ny, kind ->
+                            activeNoteDraft = NoteDraft(rightPage, nx, ny, existingNote = null, kind = kind)
+                          },
+                          onTapSignature = { nx, ny ->
+                            if (viewModel.hasSavedSignature()) {
+                              viewModel.stampSavedSignatureAt(rightPage, nx, ny)
+                            } else {
+                              pendingSignatureSpot = SignatureSpot(rightPage, nx, ny)
+                              showSignatureDialog = true
+                            }
                           },
                           onClickNote = { note ->
-                            activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note)
+                            activeNoteDraft = NoteDraft(note.pageIndex, note.normX, note.normY, existingNote = note, kind = note.kind)
                           },
                           modifier = Modifier.weight(1f),
                         )
@@ -1103,6 +1217,22 @@ fun ReaderScreen(
                   HorizontalDivider()
                 }
                 DropdownMenuItem(
+                  text = { Text("Continuar en PC (Wi-Fi)") },
+                  leadingIcon = { Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.primary) },
+                  onClick = {
+                    showExportMenu = false
+                    viewModel.sendCurrentPageToPcViaWifi()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Editar firma guardada") },
+                  leadingIcon = { Icon(Icons.Rounded.Gesture, null) },
+                  onClick = {
+                    showExportMenu = false
+                    showSignatureDialog = true
+                  },
+                )
+                DropdownMenuItem(
                   text = {
                     Text(
                       if (uiState.viewRotationDegrees == 0) {
@@ -1157,6 +1287,15 @@ fun ReaderScreen(
                     shareNotesSummaryText()
                   },
                 )
+                DropdownMenuItem(
+                  text = { Text("Exportar Flashcards Anki (.csv)") },
+                  leadingIcon = { Icon(Icons.Rounded.Style, null) },
+                  onClick = {
+                    showExportMenu = false
+                    val base = uiState.document?.title?.ifBlank { "documento" } ?: "documento"
+                    saveAnkiLauncher.launch("${base}_anki.csv")
+                  },
+                )
               }
             }
           }
@@ -1194,7 +1333,12 @@ fun ReaderScreen(
           canRedo = uiState.canRedo,
           onToggleAnnotationMode = viewModel::toggleAnnotationMode,
           onSelectColor = viewModel::selectColor,
-          onSelectTool = viewModel::selectTool,
+          onSelectTool = { tool ->
+          viewModel.selectTool(tool)
+          if (tool == AnnotationTool.SIGNATURE && !viewModel.hasSavedSignature()) {
+            showSignatureDialog = true
+          }
+        },
           onSelectWidth = viewModel::setActiveStrokeWidth,
           onCycleOpacity = viewModel::cycleHighlighterOpacity,
           onUndo = viewModel::undo,
@@ -1387,6 +1531,7 @@ fun ReaderScreen(
           content = content,
           colorArgb = colorArgb,
           existingNoteId = draft.existingNote?.id,
+          kind = draft.kind,
         )
         activeNoteDraft = null
       },
@@ -1395,6 +1540,29 @@ fun ReaderScreen(
           viewModel.deleteStickyNote(existing)
           activeNoteDraft = null
         }
+      },
+    )
+  }
+
+  if (showSignatureDialog) {
+    SignaturePadDialog(
+      existingEncoded = prefs.savedSignatureJson,
+      onDismiss = {
+        showSignatureDialog = false
+        pendingSignatureSpot = null
+      },
+      onSave = { curves ->
+        viewModel.saveSignatureTemplate(curves)
+        showSignatureDialog = false
+        pendingSignatureSpot?.let { spot ->
+          viewModel.stampSavedSignatureAt(spot.pageIndex, spot.normX, spot.normY)
+          pendingSignatureSpot = null
+        }
+      },
+      onDelete = {
+        viewModel.deleteSavedSignature()
+        showSignatureDialog = false
+        pendingSignatureSpot = null
       },
     )
   }
@@ -1621,8 +1789,12 @@ private fun StickyNoteDialog(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          if (draft.existingNote == null) "Nueva nota (Pág. ${draft.pageIndex + 1})"
-          else "Nota (Pág. ${draft.pageIndex + 1})",
+          when {
+            draft.kind == "TEXT" && draft.existingNote == null -> "Cuadro de texto (Pág. ${draft.pageIndex + 1})"
+            draft.kind == "TEXT" -> "Texto en PDF (Pág. ${draft.pageIndex + 1})"
+            draft.existingNote == null -> "Nueva nota (Pág. ${draft.pageIndex + 1})"
+            else -> "Nota (Pág. ${draft.pageIndex + 1})"
+          },
         )
         if (onDelete != null) {
           IconButton(onClick = onDelete) {
@@ -1668,6 +1840,172 @@ private fun StickyNoteDialog(
       Button(
         onClick = { onSave(content, selectedColor) },
         enabled = content.isNotBlank(),
+      ) { Text("Guardar") }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancelar") }
+    },
+  )
+}
+
+@Composable
+private fun SignaturePadDialog(
+  existingEncoded: String?,
+  onDismiss: () -> Unit,
+  onSave: (List<List<NormalizedPoint>>) -> Unit,
+  onDelete: () -> Unit,
+) {
+  val initialCurves = remember(existingEncoded) {
+    AnnotationGeometry.decodeSignatureTemplate(existingEncoded)
+  }
+  val curves = remember { mutableStateListOf<List<NormalizedPoint>>().apply { addAll(initialCurves) } }
+  val activeCurve = remember { mutableStateListOf<NormalizedPoint>() }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Gesture, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Text("Firma guardada")
+      }
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Dibujá tu firma con el dedo o lápiz. Luego tocá cualquier parte del PDF en modo Firma para estamparla.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(170.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White)
+            .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
+        ) {
+          Canvas(
+            modifier = Modifier
+              .fillMaxSize()
+              .pointerInput(Unit) {
+                detectDragGestures(
+                  onDragStart = { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    activeCurve.clear()
+                    activeCurve.add(
+                      NormalizedPoint((offset.x / w).coerceIn(0.01f, 0.99f), (offset.y / h).coerceIn(0.01f, 0.99f)),
+                    )
+                  },
+                  onDrag = { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    activeCurve.add(
+                      NormalizedPoint(
+                        (change.position.x / w).coerceIn(0.01f, 0.99f),
+                        (change.position.y / h).coerceIn(0.01f, 0.99f),
+                      ),
+                    )
+                  },
+                  onDragEnd = {
+                    if (activeCurve.isNotEmpty()) {
+                      curves.add(activeCurve.toList())
+                      activeCurve.clear()
+                    }
+                  },
+                  onDragCancel = { activeCurve.clear() },
+                )
+              },
+          ) {
+            val guideY = size.height * 0.78f
+            drawLine(
+              color = Color(0x448090B0),
+              start = Offset(24f, guideY),
+              end = Offset(size.width - 24f, guideY),
+              strokeWidth = 2f,
+            )
+
+            fun drawSigCurve(pts: List<NormalizedPoint>) {
+              if (pts.isEmpty()) return
+              if (pts.size == 1) {
+                drawCircle(
+                  color = Color(0xFF111827),
+                  radius = 3.5f,
+                  center = Offset(pts[0].x * size.width, pts[0].y * size.height),
+                )
+                return
+              }
+              val p = Path().apply {
+                moveTo(pts[0].x * size.width, pts[0].y * size.height)
+                for (i in 1 until pts.size) {
+                  val prev = pts[i - 1]
+                  val curr = pts[i]
+                  quadraticTo(
+                    prev.x * size.width,
+                    prev.y * size.height,
+                    ((prev.x + curr.x) * 0.5f) * size.width,
+                    ((prev.y + curr.y) * 0.5f) * size.height,
+                  )
+                }
+                lineTo(pts.last().x * size.width, pts.last().y * size.height)
+              }
+              drawPath(
+                path = p,
+                color = Color(0xFF111827),
+                style = Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+              )
+            }
+
+            curves.forEach { drawSigCurve(it) }
+            if (activeCurve.isNotEmpty()) drawSigCurve(activeCurve)
+          }
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          TextButton(onClick = { curves.clear() }) { Text("Limpiar") }
+          if (!existingEncoded.isNullOrBlank()) {
+            TextButton(onClick = onDelete) {
+              Text("Eliminar firma", color = MaterialTheme.colorScheme.error)
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        enabled = curves.isNotEmpty(),
+        onClick = {
+          var minX = 1f
+          var maxX = 0f
+          var minY = 1f
+          var maxY = 0f
+          curves.forEach { c ->
+            c.forEach { pt ->
+              if (pt.x < minX) minX = pt.x
+              if (pt.x > maxX) maxX = pt.x
+              if (pt.y < minY) minY = pt.y
+              if (pt.y > maxY) maxY = pt.y
+            }
+          }
+          val spanX = (maxX - minX).coerceAtLeast(0.08f)
+          val spanY = (maxY - minY).coerceAtLeast(0.08f)
+          val normalized = curves.map { c ->
+            AnnotationGeometry.simplifyPoints(
+              c.map { pt ->
+                NormalizedPoint(
+                  x = 0.04f + ((pt.x - minX) / spanX) * 0.92f,
+                  y = 0.08f + ((pt.y - minY) / spanY) * 0.84f,
+                )
+              },
+              minDistanceNormalized = 0.004f,
+            )
+          }
+          onSave(normalized)
+        },
       ) { Text("Guardar") }
     },
     dismissButton = {

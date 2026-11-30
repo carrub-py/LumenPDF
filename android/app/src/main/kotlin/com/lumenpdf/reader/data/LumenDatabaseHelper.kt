@@ -91,7 +91,8 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         color_argb INTEGER NOT NULL,
         content TEXT NOT NULL,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'PIN'
       )
       """.trimIndent(),
     )
@@ -134,6 +135,11 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
         """.trimIndent(),
       )
+    }
+    if (oldVersion < 3) {
+      runCatching {
+        db.execSQL("ALTER TABLE sticky_notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'PIN'")
+      }
     }
   }
 
@@ -486,7 +492,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
     val map = linkedMapOf<Int, MutableList<StickyNote>>()
     readableDatabase.rawQuery(
       """
-      SELECT id, page_index, norm_x, norm_y, color_argb, content, created_at, updated_at
+      SELECT id, page_index, norm_x, norm_y, color_argb, content, created_at, updated_at, kind
       FROM sticky_notes
       WHERE document_id = ?
       ORDER BY created_at ASC
@@ -505,6 +511,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
           content = c.getString(5),
           createdAt = c.getLong(6),
           updatedAt = c.getLong(7),
+          kind = c.getString(8)?.takeIf { it == "TEXT" } ?: "PIN",
         )
         map.getOrPut(pageIndex) { mutableListOf() }.add(note)
       }
@@ -516,7 +523,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
     val result = mutableListOf<StickyNote>()
     readableDatabase.rawQuery(
       """
-      SELECT id, document_id, page_index, norm_x, norm_y, color_argb, content, created_at, updated_at
+      SELECT id, document_id, page_index, norm_x, norm_y, color_argb, content, created_at, updated_at, kind
       FROM sticky_notes
       ORDER BY created_at ASC
       """.trimIndent(),
@@ -534,6 +541,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             content = c.getString(6),
             createdAt = c.getLong(7),
             updatedAt = c.getLong(8),
+            kind = c.getString(9)?.takeIf { it == "TEXT" } ?: "PIN",
           ),
         )
       }
@@ -552,6 +560,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
       put("content", note.content)
       put("created_at", note.createdAt)
       put("updated_at", note.updatedAt)
+      put("kind", if (note.kind == "TEXT") "TEXT" else "PIN")
     }
     writableDatabase.insertWithOnConflict("sticky_notes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
   }
@@ -659,6 +668,6 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     private const val DB_NAME = "lumen_pdf.db"
-    private const val DB_VERSION = 2
+    private const val DB_VERSION = 3
   }
 }

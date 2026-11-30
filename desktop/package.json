@@ -1,8 +1,9 @@
 {
   "name": "lumen-pdf-desktop",
   "productName": "LumenPDF",
-  "version": "2.3.0",
-  "description": "LumenPDF Desktop — Lector, anotador y estudio de PDFs para Windows sincronizable con Android por Google Drive",
+  "version": "2.4.0",
+  "author": "carrub-py",
+  "description": "LumenPDF Desktop — Lector, anotador y estudio de PDFs para Windows con sincronización Wi-Fi y Google Drive",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "vite",

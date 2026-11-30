@@ -2,6 +2,26 @@
 
 Todos los cambios relevantes de **LumenPDF (Android + Windows PC)** se documentan en este archivo.
 
+## [v2.4.0] — 2026-11-30
+
+### Sincronización Directa por Wi-Fi Local (LAN) + Handoff (PC ↔ Android)
+- **Sin Google Drive ni internet:** cuando tu PC y tu celular/tablet Android están en la misma red Wi-Fi, LumenPDF Desktop inicia un servidor local liviano con auto-descubrimiento UDP y un **PIN de 4 dígitos** para privacidad.
+- **Transferencia completa de archivos PDF + marcas/notas/progreso:** descargá y subí PDFs nuevos a velocidad de red local fusionando resaltados, notas, marcadores, colecciones y racha sin conflictos.
+- **Handoff "Continuar leyendo" en ambos sentidos:**
+  - **PC → Android:** tocá **Wi-Fi → Continuar** en tu Android para traer el PDF abierto en tu PC (si todavía no lo tenés) y abrirlo en la **misma página**.
+  - **Android → PC:** desde el lector o menú del PDF tocá **Continuar en PC (Wi-Fi)** para subirlo, sincronizar tus marcas y abrirlo en tu PC exactamente donde quedaste.
+
+### Estudio, Trámites y Productividad (Windows PC + Android)
+- **Firma manuscrita guardada (Signature Pad):** dibujá tu firma una sola vez y estampala en 1 toque/clic sobre cualquier PDF (`G` en PC o herramienta **Firma** en Android). Totalmente compatible con Deshacer, Borrador, Sync y exportación PDF.
+- **Cuadros de texto libre sobre el PDF:** herramienta **Texto** (`T` en PC y Android) para escribir directo encima de formularios, respuestas o esquemas, sincronizable y exportable.
+- **Exportación de Flashcards para Anki (`.csv`):** convierte tus notas adhesivas, citas y marcadores en un archivo `.csv` UTF-8 listo para importar en Anki (soporta citas `"..."`, separador `Pregunta :: Respuesta` y etiquetas por página).
+- **Desbloqueo de PDFs con contraseña en Android:** soporte nativo mediante PDFBox para abrir PDFs cifrados desde Android 6 hasta Android 16 (borrando automáticamente la copia temporal al cerrar).
+- **Carpetas vigiladas en PC + Carpeta de PDFs de Drive en Android:** agregá carpetas locales en Windows (ej. `Descargas`, `Facultad`) para auto-importar cada PDF nuevo, y vinculá una carpeta `PDFs/` en Google Drive en Android para traer archivos nuevos en 1 toque.
+- **Buscador de actualizaciones integrado:** tanto PC como Android consultan GitHub Releases y te avisan cuando haya una versión nueva con enlace de descarga directa.
+- **Keystore fijo para Android y bundle optimizado en PC:** se agregó el asistente `android/scripts/generate-keystore.ps1` para generar tu firma fija en 30 segundos y se dividieron chunks de Vite (`pdfjs`, `pdf-lib`, `react`) para un arranque más rápido.
+
+---
+
 ## [v2.3.0] — 2026-11-30
 
 ### Windows Desktop (`desktop/`)

@@ -12,8 +12,12 @@ import android.util.LruCache
 import com.lumenpdf.reader.model.ContentCropInsets
 import com.lumenpdf.reader.model.PageDimension
 import com.lumenpdf.reader.model.PdfDocumentRecord
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
 import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,14 +25,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+class PdfPasswordRequiredException(message: String) : IllegalStateException(message)
+
 /**
- * Thread-safe, memory-bounded PDF rendering engine backed by Android's native PdfRenderer.
- * Optimized for smooth 90Hz scrolling on Redmi Pad tablets with 3-8GB RAM.
+ * Thread-safe, memory-bounded PDF rendering engine backed by Android's native PdfRenderer,
+ * with automatic PDFBox decryption support for password-protected PDFs across Android 6–16.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PdfRenderEngine private constructor(
   private val pfd: ParcelFileDescriptor,
   private val renderer: PdfRenderer,
+  private val tempDecryptedFile: File? = null,
 ) : Closeable {
 
   private val renderDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -209,6 +216,7 @@ class PdfRenderEngine private constructor(
     thumbCache.evictAll()
     runCatching { renderer.close() }
     runCatching { pfd.close() }
+    runCatching { tempDecryptedFile?.delete() }
   }
 
   private fun bucketizeWidth(widthPx: Int): Int {
@@ -221,20 +229,76 @@ class PdfRenderEngine private constructor(
     "${pageIndex}@${bucketWidth}@r${rotationDegrees}"
 
   companion object {
-    fun openDocument(context: Context, document: PdfDocumentRecord): Result<PdfRenderEngine> {
+    fun openDocument(
+      context: Context,
+      document: PdfDocumentRecord,
+      password: String? = null,
+    ): Result<PdfRenderEngine> {
       return runCatching {
+        if (!password.isNullOrEmpty()) {
+          return@runCatching openDecryptedWithPdfBox(context, document, password)
+        }
         val pfd = openParcelFileDescriptor(context, document)
           ?: throw IllegalStateException("No se pudo abrir el archivo PDF. Puede haberse movido o borrado.")
         try {
           val renderer = PdfRenderer(pfd)
           PdfRenderEngine(pfd, renderer)
-        } catch (se: SecurityException) {
+        } catch (_: SecurityException) {
           runCatching { pfd.close() }
-          throw IllegalStateException("Este PDF está protegido con contraseña. Desbloquealo primero para poder abrirlo.")
+          throw PdfPasswordRequiredException("Este PDF está protegido con contraseña.")
         } catch (t: Throwable) {
           runCatching { pfd.close() }
           throw t
         }
+      }
+    }
+
+    private fun openDecryptedWithPdfBox(
+      context: Context,
+      document: PdfDocumentRecord,
+      password: String,
+    ): PdfRenderEngine {
+      runCatching { PDFBoxResourceLoader.init(context.applicationContext) }
+      val stream: InputStream = openInputStream(context, document)
+        ?: throw IllegalStateException("No se pudo leer el archivo PDF protegido.")
+      val unlockedDir = File(context.cacheDir, "unlocked").apply { mkdirs() }
+      val outFile = File(unlockedDir, "${document.id}_${System.currentTimeMillis()}.pdf")
+      try {
+        stream.use { input ->
+          val pdDoc = try {
+            PDDocument.load(input, password)
+          } catch (_: Throwable) {
+            throw PdfPasswordRequiredException("Contraseña incorrecta. Probá nuevamente.")
+          }
+          pdDoc.use { doc ->
+            doc.isAllSecurityToBeRemoved = true
+            doc.save(outFile)
+          }
+        }
+        val pfd = ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        return try {
+          val renderer = PdfRenderer(pfd)
+          PdfRenderEngine(pfd, renderer, tempDecryptedFile = outFile)
+        } catch (t: Throwable) {
+          runCatching { pfd.close() }
+          runCatching { outFile.delete() }
+          throw t
+        }
+      } catch (t: Throwable) {
+        runCatching { outFile.delete() }
+        throw t
+      }
+    }
+
+    private fun openInputStream(context: Context, document: PdfDocumentRecord): InputStream? {
+      document.localCopyPath?.let { path ->
+        val file = File(path)
+        if (file.exists() && file.canRead()) return FileInputStream(file)
+      }
+      val uri = Uri.parse(document.sourceUri)
+      return when (uri.scheme) {
+        "file" -> uri.path?.let { p -> File(p).takeIf { it.exists() }?.let { FileInputStream(it) } }
+        else -> context.contentResolver.openInputStream(uri)
       }
     }
 

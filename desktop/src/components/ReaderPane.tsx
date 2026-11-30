@@ -11,6 +11,7 @@ import {
   FileText,
   Headphones,
   Highlighter,
+  Layers,
   ListTree,
   Lock,
   Maximize2,
@@ -20,6 +21,7 @@ import {
   PanelLeft,
   Pause,
   Pen,
+  PenTool,
   Play,
   Plus,
   Printer,
@@ -30,6 +32,7 @@ import {
   StickyNote as StickyNoteIcon,
   Sun,
   Trash2,
+  Type,
   Underline,
   Undo2,
   X,
@@ -42,15 +45,18 @@ import {
   ComfortProfile,
   LUMEN_MARKER_COLORS,
   NormalizedPoint,
+  NoteDisplayKind,
   PdfBookmark,
   PdfDocumentRecord,
   ReaderPreferences,
+  SavedSignature,
   SearchResultItem,
   StickyNote,
   TocItem,
 } from '../types/lumen';
 import {
   argbToHex,
+  buildAnkiFlashcardsCsv,
   buildStudyNotesSummaryText,
   computeFitToWidthZoom,
   isPointNearStroke,
@@ -59,6 +65,7 @@ import {
   PageRotationDegrees,
   simplifyPoints,
   snapStraightLine,
+  stampSignatureStrokes,
 } from '../utils/geometry';
 import {
   detectDocumentCropScale,
@@ -73,11 +80,13 @@ import { exportAnnotatedPdfBytes } from '../pdf/pdfExportAndTools';
 import { DesktopTtsController, TtsSnapshot } from '../pdf/ttsEngine';
 import { PdfPageSurface } from './PdfPageSurface';
 import { ComfortPopover } from './ComfortPopover';
+import { SignaturePadModal } from './SignaturePadModal';
 
 type SideTab = 'PAGES' | 'TOC' | 'SEARCH' | 'BOOKMARKS' | 'ANNOTATIONS';
 
 type UndoEntry =
   | { type: 'ADD'; stroke: AnnotationStroke }
+  | { type: 'ADD_BATCH'; strokes: AnnotationStroke[] }
   | { type: 'REMOVE'; stroke: AnnotationStroke }
   | { type: 'CLEAR_PAGE'; pageIndex: number; removed: AnnotationStroke[] };
 
@@ -87,6 +96,7 @@ interface NoteDraft {
   normY: number;
   existing?: StickyNote;
   initialText?: string;
+  kind: NoteDisplayKind;
 }
 
 interface ReaderPaneProps {
@@ -94,10 +104,13 @@ interface ReaderPaneProps {
   isPrimaryPane: boolean;
   isSplitActive: boolean;
   preferences: ReaderPreferences;
+  savedSignature: SavedSignature | null;
+  handoffTargetPage?: number | null;
   strokes: AnnotationStroke[];
   notes: StickyNote[];
   bookmarks: PdfBookmark[];
   onUpdatePreferences: (patch: Partial<ReaderPreferences>) => void;
+  onSaveSignature: (sig: SavedSignature | null) => void;
   onApplyProfile: (profile: ComfortProfile) => void;
   onUpdateProgress: (docId: string, currentPage: number, pageCount: number) => void;
   onAddStroke: (stroke: AnnotationStroke) => void;
@@ -119,10 +132,13 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   isPrimaryPane,
   isSplitActive,
   preferences,
+  savedSignature,
+  handoffTargetPage,
   strokes,
   notes,
   bookmarks,
   onUpdatePreferences,
+  onSaveSignature,
   onApplyProfile,
   onUpdateProgress,
   onAddStroke,
@@ -164,6 +180,12 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   const [sideTab, setSideTab] = useState<SideTab>('PAGES');
   const [showComfort, setShowComfort] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [pendingSignatureSpot, setPendingSignatureSpot] = useState<{
+    pageIndex: number;
+    normX: number;
+    normY: number;
+  } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
 
@@ -444,7 +466,15 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     ) => {
       if (!rawPoints.length) return;
       const activeTool = toolOverride || preferences.activeTool;
-      if (activeTool === 'TEXT_SELECT' || activeTool === 'ERASER' || activeTool === 'STICKY_NOTE') return;
+      if (
+        activeTool === 'TEXT_SELECT' ||
+        activeTool === 'ERASER' ||
+        activeTool === 'STICKY_NOTE' ||
+        activeTool === 'TEXT_BOX' ||
+        activeTool === 'SIGNATURE'
+      ) {
+        return;
+      }
 
       const pts =
         activeTool === 'HIGHLIGHTER_STRAIGHT' || activeTool === 'UNDERLINE_STRAIGHT'
@@ -500,6 +530,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
       const last = prev[prev.length - 1];
       setRedoStack((r) => [...r, last]);
       if (last.type === 'ADD') onRemoveStroke(last.stroke.id);
+      else if (last.type === 'ADD_BATCH') last.strokes.forEach((s) => onRemoveStroke(s.id));
       else if (last.type === 'REMOVE') onAddStroke(last.stroke);
       else if (last.type === 'CLEAR_PAGE') onRestoreStrokes(last.removed);
       return prev.slice(0, -1);
@@ -512,11 +543,44 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
       const last = prev[prev.length - 1];
       setUndoStack((u) => [...u, last]);
       if (last.type === 'ADD') onAddStroke(last.stroke);
+      else if (last.type === 'ADD_BATCH') onRestoreStrokes(last.strokes);
       else if (last.type === 'REMOVE') onRemoveStroke(last.stroke.id);
       else if (last.type === 'CLEAR_PAGE') onClearPageStrokes(documentRecord.id, last.pageIndex);
       return prev.slice(0, -1);
     });
-  }, [documentRecord.id, onAddStroke, onRemoveStroke, onClearPageStrokes]);
+  }, [documentRecord.id, onAddStroke, onRemoveStroke, onRestoreStrokes, onClearPageStrokes]);
+
+  const stampSignatureNow = useCallback(
+    (sig: SavedSignature, pageIndex: number, normX: number, normY: number) => {
+      const inkColor = -15658735; // Crisp dark ink (#111827)
+      const stamped = stampSignatureStrokes(
+        sig.strokes,
+        normX,
+        normY,
+        documentRecord.id,
+        pageIndex,
+        inkColor,
+      );
+      if (stamped.length === 0) return;
+      onRestoreStrokes(stamped);
+      setUndoStack((prev) => [...prev.slice(-60), { type: 'ADD_BATCH', strokes: stamped }]);
+      setRedoStack([]);
+      onNotify('Firma estampada (podés deshacer con Ctrl+Z)');
+    },
+    [documentRecord.id, onRestoreStrokes, onNotify],
+  );
+
+  const handleStampSignatureAt = useCallback(
+    (pageIndex: number, normX: number, normY: number) => {
+      if (!savedSignature || savedSignature.strokes.length === 0) {
+        setPendingSignatureSpot({ pageIndex, normX, normY });
+        setShowSignatureModal(true);
+        return;
+      }
+      stampSignatureNow(savedSignature, pageIndex, normX, normY);
+    },
+    [savedSignature, stampSignatureNow],
+  );
 
   const handleClearCurrentPage = () => {
     const existing = strokesByPage.get(currentPage) || [];
@@ -646,6 +710,24 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     if (saved) onNotify('Resumen de notas y marcadores exportado');
   };
 
+  const handleExportAnkiCsv = async () => {
+    setShowExportMenu(false);
+    if (notes.length === 0 && bookmarks.length === 0) {
+      onNotify('Agregá primero notas o marcadores con nombre para exportar Flashcards.');
+      return;
+    }
+    const csv = buildAnkiFlashcardsCsv(documentRecord.title, bookmarks, notes);
+    const saved = await window.lumenApi.saveTextDialog(`${documentRecord.title}_anki.csv`, csv, 'csv');
+    if (saved) onNotify('Flashcards para Anki (.csv) exportadas');
+  };
+
+  // Jump immediately when a Wi-Fi Handoff arrives for this open document
+  useEffect(() => {
+    if (typeof handoffTargetPage === 'number' && !loading && pdfDoc) {
+      jumpToPage(handoffTargetPage, false);
+    }
+  }, [handoffTargetPage, loading, pdfDoc]);
+
   // Keyboard shortcuts (active on primary pane when not typing in an input)
   useEffect(() => {
     if (!isPrimaryPane) return;
@@ -694,6 +776,11 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         else if (k === 'p') onUpdatePreferences({ activeTool: 'PEN' });
         else if (k === 'e') onUpdatePreferences({ activeTool: 'ERASER' });
         else if (k === 'n') onUpdatePreferences({ activeTool: 'STICKY_NOTE' });
+        else if (k === 't') onUpdatePreferences({ activeTool: 'TEXT_BOX' });
+        else if (k === 'g') {
+          onUpdatePreferences({ activeTool: 'SIGNATURE' });
+          if (!savedSignature) setShowSignatureModal(true);
+        }
         else if (k === 'b') onToggleBookmark(documentRecord.id, currentPage);
         else if (k >= '1' && k <= '7') {
           const colorOpt = LUMEN_MARKER_COLORS[Number(k) - 1];
@@ -935,6 +1022,9 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
               <button type="button" className="nav-item" onClick={handleExportSummary}>
                 <FileText size={15} /> Exportar resumen de notas (.md)
               </button>
+              <button type="button" className="nav-item" onClick={handleExportAnkiCsv}>
+                <Layers size={15} /> Exportar Flashcards Anki (.csv)
+              </button>
             </div>
           )}
         </div>
@@ -963,6 +1053,8 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             ['PEN', 'Lápiz (P)', Pen],
             ['ERASER', 'Borrador (E)', Eraser],
             ['STICKY_NOTE', 'Nota (N)', StickyNoteIcon],
+            ['TEXT_BOX', 'Texto (T)', Type],
+            ['SIGNATURE', 'Firma (G)', PenTool],
           ] as Array<[AnnotationTool, string, React.FC<{ size?: number }>]>
         ).map(([toolId, title, IconComp]) => (
           <button
@@ -970,12 +1062,28 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             type="button"
             className={`chip ${preferences.activeTool === toolId ? 'active' : ''}`}
             title={title}
-            onClick={() => onUpdatePreferences({ activeTool: toolId })}
+            onClick={() => {
+              onUpdatePreferences({ activeTool: toolId });
+              if (toolId === 'SIGNATURE' && !savedSignature) {
+                setShowSignatureModal(true);
+              }
+            }}
           >
             <IconComp size={14} />
             <span>{title.split(' (')[0]}</span>
           </button>
         ))}
+
+        {preferences.activeTool === 'SIGNATURE' && (
+          <button
+            type="button"
+            className="btn"
+            style={{ height: 27, padding: '0 9px', fontSize: 11.5 }}
+            onClick={() => setShowSignatureModal(true)}
+          >
+            {savedSignature ? 'Editar firma' : 'Crear firma'}
+          </button>
+        )}
 
         <div className="divider-v" />
 
@@ -1359,9 +1467,14 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                     ))}
                   </div>
 
-                  <button type="button" className="btn" style={{ fontSize: 12 }} onClick={handleExportSummary}>
-                    <FileText size={14} /> Exportar resumen de notas (.md)
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="btn" style={{ flex: 1, fontSize: 11.8 }} onClick={handleExportSummary}>
+                      <FileText size={13} /> Resumen (.md)
+                    </button>
+                    <button type="button" className="btn" style={{ flex: 1, fontSize: 11.8 }} onClick={handleExportAnkiCsv}>
+                      <Layers size={13} /> Anki (.csv)
+                    </button>
+                  </div>
 
                   {annotatedPages
                     .filter((ap) => colorFilter === null || ap.colors.includes(colorFilter))
@@ -1469,13 +1582,20 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                   searchQuery={activeSearchHighlight}
                   onCommitStroke={handleCommitStroke}
                   onEraseAt={handleEraseAt}
-                  onCreateNoteAt={(p, nx, ny, initialText) => {
-                    setNoteDraft({ pageIndex: p, normX: nx, normY: ny, initialText });
+                  onCreateNoteAt={(p, nx, ny, initialText, kind = 'PIN') => {
+                    setNoteDraft({ pageIndex: p, normX: nx, normY: ny, initialText, kind });
                     setNoteText(initialText || '');
                     setNoteColor(preferences.activeColorArgb);
                   }}
+                  onStampSignatureAt={handleStampSignatureAt}
                   onClickNote={(n) => {
-                    setNoteDraft({ pageIndex: n.pageIndex, normX: n.normX, normY: n.normY, existing: n });
+                    setNoteDraft({
+                      pageIndex: n.pageIndex,
+                      normX: n.normX,
+                      normY: n.normY,
+                      existing: n,
+                      kind: n.kind === 'TEXT' ? 'TEXT' : 'PIN',
+                    });
                     setNoteText(n.content);
                     setNoteColor(n.colorArgb);
                   }}
@@ -1501,13 +1621,20 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                 searchQuery={activeSearchHighlight}
                 onCommitStroke={handleCommitStroke}
                 onEraseAt={handleEraseAt}
-                onCreateNoteAt={(p, nx, ny, initialText) => {
-                  setNoteDraft({ pageIndex: p, normX: nx, normY: ny, initialText });
+                onCreateNoteAt={(p, nx, ny, initialText, kind = 'PIN') => {
+                  setNoteDraft({ pageIndex: p, normX: nx, normY: ny, initialText, kind });
                   setNoteText(initialText || '');
                   setNoteColor(preferences.activeColorArgb);
                 }}
+                onStampSignatureAt={handleStampSignatureAt}
                 onClickNote={(n) => {
-                  setNoteDraft({ pageIndex: n.pageIndex, normX: n.normX, normY: n.normY, existing: n });
+                  setNoteDraft({
+                    pageIndex: n.pageIndex,
+                    normX: n.normX,
+                    normY: n.normY,
+                    existing: n,
+                    kind: n.kind === 'TEXT' ? 'TEXT' : 'PIN',
+                  });
                   setNoteText(n.content);
                   setNoteColor(n.colorArgb);
                 }}
@@ -1536,13 +1663,20 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                       searchQuery={activeSearchHighlight}
                       onCommitStroke={handleCommitStroke}
                       onEraseAt={handleEraseAt}
-                      onCreateNoteAt={(pg, nx, ny, initialText) => {
-                        setNoteDraft({ pageIndex: pg, normX: nx, normY: ny, initialText });
+                      onCreateNoteAt={(pg, nx, ny, initialText, kind = 'PIN') => {
+                        setNoteDraft({ pageIndex: pg, normX: nx, normY: ny, initialText, kind });
                         setNoteText(initialText || '');
                         setNoteColor(preferences.activeColorArgb);
                       }}
+                      onStampSignatureAt={handleStampSignatureAt}
                       onClickNote={(n) => {
-                        setNoteDraft({ pageIndex: n.pageIndex, normX: n.normX, normY: n.normY, existing: n });
+                        setNoteDraft({
+                          pageIndex: n.pageIndex,
+                          normX: n.normX,
+                          normY: n.normY,
+                          existing: n,
+                          kind: n.kind === 'TEXT' ? 'TEXT' : 'PIN',
+                        });
                         setNoteText(n.content);
                         setNoteColor(n.colorArgb);
                       }}
@@ -1654,13 +1788,19 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         )}
       </div>
 
-      {/* Sticky Note Modal */}
+      {/* Sticky Note / Inline Text Box Modal */}
       {noteDraft && (
         <div className="modal-backdrop" onClick={() => setNoteDraft(null)}>
           <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <h3 style={{ margin: 0 }}>
-                {noteDraft.existing ? `Nota — Pág. ${noteDraft.pageIndex + 1}` : `Nueva nota — Pág. ${noteDraft.pageIndex + 1}`}
+                {noteDraft.kind === 'TEXT'
+                  ? noteDraft.existing
+                    ? `Texto en PDF — Pág. ${noteDraft.pageIndex + 1}`
+                    : `Cuadro de texto — Pág. ${noteDraft.pageIndex + 1}`
+                  : noteDraft.existing
+                    ? `Nota — Pág. ${noteDraft.pageIndex + 1}`
+                    : `Nueva nota — Pág. ${noteDraft.pageIndex + 1}`}
               </h3>
               {noteDraft.existing && (
                 <button
@@ -1679,10 +1819,14 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             <textarea
               className="input"
               autoFocus
-              rows={5}
+              rows={noteDraft.kind === 'TEXT' ? 3 : 5}
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
-              placeholder="Escribí tu nota, resumen o recordatorio..."
+              placeholder={
+                noteDraft.kind === 'TEXT'
+                  ? 'Escribí texto directo sobre el documento (formularios, etiquetas, respuestas)...'
+                  : 'Escribí tu nota, resumen o recordatorio (usá "::" para dividir Pregunta :: Respuesta en Anki)...'
+              }
               style={{ resize: 'vertical' }}
             />
             <div style={{ display: 'flex', gap: 8, margin: '12px 0 16px' }}>
@@ -1714,17 +1858,43 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                     normY: noteDraft.existing?.normY ?? noteDraft.normY,
                     colorArgb: noteColor,
                     content: noteText.trim(),
+                    kind: noteDraft.kind,
                     createdAt: noteDraft.existing?.createdAt ?? now,
                     updatedAt: now,
                   });
                   setNoteDraft(null);
                 }}
               >
-                Guardar nota
+                {noteDraft.kind === 'TEXT' ? 'Colocar texto' : 'Guardar nota'}
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Saved Signature Pad Modal */}
+      {showSignatureModal && (
+        <SignaturePadModal
+          existingSignature={savedSignature}
+          onSave={(sig) => {
+            onSaveSignature(sig);
+            setShowSignatureModal(false);
+            if (pendingSignatureSpot) {
+              stampSignatureNow(sig, pendingSignatureSpot.pageIndex, pendingSignatureSpot.normX, pendingSignatureSpot.normY);
+              setPendingSignatureSpot(null);
+            } else {
+              onNotify('Firma guardada. Hacé clic en cualquier lugar del PDF para estamparla.');
+            }
+          }}
+          onDelete={() => {
+            onSaveSignature(null);
+            onNotify('Firma eliminada');
+          }}
+          onClose={() => {
+            setShowSignatureModal(false);
+            setPendingSignatureSpot(null);
+          }}
+        />
       )}
 
       {/* Export Progress Modal */}

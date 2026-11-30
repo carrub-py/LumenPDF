@@ -88,10 +88,49 @@ export async function exportAnnotatedPdfBytes(
     }
 
     const pageNotes = notesByPage.get(i) || [];
-    pageNotes.forEach((note, idx) => {
+    let pinNum = 0;
+    pageNotes.forEach((note) => {
       const c = argbToRgbNormalized(note.colorArgb);
       const cx = note.normX * width;
       const cy = toPdfY(note.normY);
+
+      if (note.kind === 'TEXT') {
+        const lines = note.content
+          .split(/\r?\n/)
+          .map((l) => sanitizeWinAnsi(l.trim()))
+          .filter(Boolean)
+          .slice(0, 8);
+        if (lines.length === 0) return;
+        const fontSize = 10.5;
+        const lineH = 13.5;
+        const maxLineW = Math.max(...lines.map((l) => bodyFont.widthOfTextAtSize(l, fontSize)));
+        const boxW = Math.min(width - 16, maxLineW + 14);
+        const boxH = lines.length * lineH + 10;
+        const boxX = Math.max(8, Math.min(width - boxW - 8, cx));
+        const boxY = Math.max(8, Math.min(height - boxH - 8, cy - boxH));
+        page.drawRectangle({
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          color: rgb(1, 1, 1),
+          opacity: 0.88,
+          borderColor: rgb(c.r, c.g, c.b),
+          borderWidth: 0.9,
+        });
+        lines.forEach((line, lineIdx) => {
+          page.drawText(line, {
+            x: boxX + 7,
+            y: boxY + boxH - 14 - lineIdx * lineH,
+            size: fontSize,
+            font: bodyFont,
+            color: rgb(0.1, 0.12, 0.18),
+          });
+        });
+        return;
+      }
+
+      pinNum += 1;
       const radius = Math.max(8, Math.min(13, width * 0.016));
 
       page.drawCircle({
@@ -102,7 +141,7 @@ export async function exportAnnotatedPdfBytes(
         borderColor: rgb(1, 1, 1),
         borderWidth: 1.5,
       });
-      page.drawText(`${idx + 1}`, {
+      page.drawText(`${pinNum}`, {
         x: cx - 3.5,
         y: cy - 3.5,
         size: 9,

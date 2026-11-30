@@ -1,6 +1,8 @@
 package com.lumenpdf.reader.pdf
 
 import com.lumenpdf.reader.data.BackupSerializer
+import com.lumenpdf.reader.data.UpdateChecker
+import com.lumenpdf.reader.data.WifiSyncClient
 import com.lumenpdf.reader.model.AnnotationStroke
 import com.lumenpdf.reader.model.AnnotationTool
 import com.lumenpdf.reader.model.NormalizedPoint
@@ -209,5 +211,47 @@ class AnnotationGeometryTest {
     val corner90 = AnnotationGeometry.rotatePointPageToView(NormalizedPoint(0f, 0f), 90)
     assertEquals(1f, corner90.x, 1e-5f)
     assertEquals(0f, corner90.y, 1e-5f)
+  }
+
+  @Test
+  fun ankiCsvSignatureAndWifiParsers_workCorrectly() {
+    assertTrue(UpdateChecker.compareSemver("2.4.0", "2.3.0") > 0)
+    assertEquals(0, UpdateChecker.compareSemver("v2.4.0", "2.4.0"))
+    assertTrue(UpdateChecker.compareSemver("2.3.9", "2.4.0") < 0)
+
+    val peer = WifiSyncClient.parsePeerPacket(
+      """{"app":"LumenPDF","deviceName":"PC-ESTUDIO","ip":"192.168.1.50","port":47833,"activeDocTitle":"Física","activeDocPage":9,"docCount":5}""",
+      fallbackIp = "192.168.1.99",
+    )
+    assertEquals("PC-ESTUDIO", peer?.deviceName)
+    assertEquals("192.168.1.50", peer?.ip)
+    assertEquals("Física", peer?.activeDocTitle)
+    assertEquals(9, peer?.activeDocPage)
+
+    val notes = mapOf(
+      2 to listOf(
+        StickyNote("n1", "d1", 2, 0.5f, 0.5f, 0xFFFFEB3B.toInt(), "Fuerza :: Masa por aceleración", 1L, 1L, kind = "PIN"),
+      ),
+    )
+    val csv = AnnotationGeometry.buildAnkiFlashcardsCsv(
+      documentTitle = "Física I",
+      bookmarks = listOf(PdfBookmark("b1", "d1", 4, "Leyes de Newton", 1L)),
+      notesByPage = notes,
+    )
+    assertTrue(csv.startsWith("\uFEFFFront,Back,Tags"))
+    assertTrue(csv.contains("Fuerza,Masa por aceleración"))
+    assertTrue(csv.contains("Leyes de Newton"))
+
+    val curves = listOf(listOf(NormalizedPoint(0f, 0.5f), NormalizedPoint(1f, 0.5f)))
+    val encoded = AnnotationGeometry.encodeSignatureTemplate(curves)
+    val decoded = AnnotationGeometry.decodeSignatureTemplate(encoded)
+    assertEquals(1, decoded.size)
+    assertEquals(2, decoded[0].size)
+
+    val stamped = AnnotationGeometry.stampSignatureStrokes(decoded, 0.5f, 0.8f, "d1", 0)
+    assertEquals(1, stamped.size)
+    assertEquals(AnnotationTool.PEN, stamped[0].tool)
+    assertEquals(0.38f, stamped[0].points[0].x, 0.01f)
+    assertEquals(0.62f, stamped[0].points[1].x, 0.01f)
   }
 }

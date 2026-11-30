@@ -237,14 +237,49 @@ object PdfAnnotationExporter {
       textSize = (width * 0.015f).coerceIn(14f, 22f)
     }
 
-    notes.forEachIndexed { idx, note ->
+    var pinIdx = 0
+    notes.forEach { note ->
       val cx = note.normX * width
       val cy = note.normY * height
+
+      if (note.kind == "TEXT") {
+        val lines = note.content.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+        if (lines.isEmpty()) return@forEach
+        val inlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = Color.parseColor("#111827")
+          textSize = (width * 0.016f).coerceIn(15f, 24f)
+        }
+        val pad = 10f
+        val lineH = inlinePaint.textSize * 1.32f
+        val maxW = lines.maxOf { inlinePaint.measureText(it) }
+        val boxW = (maxW + pad * 2).coerceAtMost(width - 20f)
+        val boxH = lines.size * lineH + pad * 1.6f
+        val left = cx.coerceIn(10f, (width - boxW - 10f).coerceAtLeast(10f))
+        val top = cy.coerceIn(10f, (height - boxH - 10f).coerceAtLeast(10f))
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          style = Paint.Style.FILL
+          color = Color.argb(232, 255, 255, 255)
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          style = Paint.Style.STROKE
+          strokeWidth = 2.2f
+          color = note.colorArgb
+        }
+        val rect = RectF(left, top, left + boxW, top + boxH)
+        canvas.drawRoundRect(rect, 8f, 8f, bgPaint)
+        canvas.drawRoundRect(rect, 8f, 8f, strokePaint)
+        lines.forEachIndexed { lineIdx, lineText ->
+          canvas.drawText(lineText, left + pad, top + pad + inlinePaint.textSize + lineIdx * lineH, inlinePaint)
+        }
+        return@forEach
+      }
+
+      pinIdx += 1
       badgePaint.color = note.colorArgb
       canvas.drawCircle(cx, cy, pinRadius, badgePaint)
       canvas.drawCircle(cx, cy, pinRadius, borderPaint)
       val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-      canvas.drawText("${idx + 1}", cx, baseline, textPaint)
+      canvas.drawText("$pinIdx", cx, baseline, textPaint)
 
       if (note.content.isNotBlank()) {
         val label = note.content.replace("\n", " ").take(64)

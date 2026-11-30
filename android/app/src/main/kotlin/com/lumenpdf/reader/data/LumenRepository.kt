@@ -140,10 +140,12 @@ class LumenRepository(
         localFile = localCopyFile,
         uri = if (localCopyFile == null) uri else null,
       )
-      if (pageCount <= 0) {
+      // Allow importing password-protected PDFs (pageCount == -1 sentinel) so Reader can prompt to unlock via PDFBox!
+      if (pageCount == 0) {
         localCopyFile?.delete()
-        throw IllegalStateException("El archivo seleccionado no es un PDF válido o está protegido con contraseña.")
+        throw IllegalStateException("El archivo seleccionado no es un PDF válido.")
       }
+      val resolvedPageCount = pageCount.coerceAtLeast(0)
 
       val now = System.currentTimeMillis()
       val cleanTitle = displayName
@@ -158,7 +160,7 @@ class LumenRepository(
         sourceUri = uriString,
         localCopyPath = localCopyFile?.absolutePath,
         collectionId = collectionId,
-        pageCount = pageCount,
+        pageCount = resolvedPageCount,
         currentPage = 0,
         fileSizeBytes = localCopyFile?.length() ?: reportedSize,
         isFavorite = false,
@@ -264,7 +266,7 @@ class LumenRepository(
     }
 
     return pfd.use { descriptor ->
-      runCatching {
+      try {
         PdfRenderer(descriptor).use { renderer ->
           val count = renderer.pageCount
           if (count > 0) {
@@ -286,7 +288,12 @@ class LumenRepository(
           }
           count
         }
-      }.getOrDefault(0)
+      } catch (_: SecurityException) {
+        // Password-protected PDF: sentinel -1 allows import so ReaderScreen can unlock with PDFBox
+        -1
+      } catch (_: Throwable) {
+        0
+      }
     }
   }
 
@@ -504,5 +511,101 @@ class LumenRepository(
         wroteBackToCloud = wroteBack,
       )
     }
+  }
+
+  // --- Wi-Fi Local Direct Sync & Handoff Helpers ---
+
+  suspend fun findDocumentByTitle(title: String): PdfDocumentRecord? = withContext(Dispatchers.IO) {
+    db.findDocumentByTitle(title.trim())
+  }
+
+  suspend fun buildCurrentBackupJson(): String = withContext(Dispatchers.IO) {
+    val payload = BackupSerializer.buildPayload(
+      collections = db.getAllCollections(),
+      documents = db.getAllDocuments(),
+      strokes = db.getAllStrokes(),
+      notes = db.getAllNotes(),
+      bookmarks = db.getAllBookmarks(),
+      readingDays = db.getAllReadingDays(),
+    )
+    BackupSerializer.encode(payload)
+  }
+
+  suspend fun applyRemoteBackupJson(rawJson: String): BackupRestoreResult = withContext(Dispatchers.IO) {
+    val payload = BackupSerializer.decode(rawJson)
+    val res = BackupSerializer.restoreIntoDatabase(db, payload)
+    refreshLibrary()
+    res
+  }
+
+  fun allocateManagedPdfFile(prefix: String): File {
+    val safe = prefix.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "wifi" }
+    return File(localPdfDir, "${safe}_${UUID.randomUUID().toString().take(8)}.pdf")
+  }
+
+  suspend fun importDownloadedLocalPdf(
+    localFile: File,
+    title: String,
+    initialPage: Int = 0,
+  ): Result<PdfDocumentRecord> = withContext(Dispatchers.IO) {
+    runCatching {
+      val cleanTitle = title.removeSuffix(".pdf").removeSuffix(".PDF").trim().ifBlank { "Documento Wi-Fi" }
+      db.findDocumentByTitle(cleanTitle)?.let { existing ->
+        localFile.delete()
+        if (initialPage > 0 && initialPage != existing.currentPage && (existing.pageCount == 0 || initialPage < existing.pageCount)) {
+          db.updateDocumentProgress(existing.id, initialPage, existing.pageCount, System.currentTimeMillis())
+          refreshLibrary()
+          return@runCatching db.getDocumentById(existing.id) ?: existing
+        }
+        return@runCatching existing
+      }
+
+      val id = UUID.randomUUID().toString()
+      val destFile = File(localPdfDir, "$id.pdf")
+      if (!localFile.renameTo(destFile)) {
+        localFile.copyTo(destFile, overwrite = true)
+        localFile.delete()
+      }
+      val pageCount = inspectAndSaveThumbnail(id, localFile = destFile, uri = null)
+      if (pageCount == 0) {
+        destFile.delete()
+        throw IllegalStateException("El archivo PDF transferido por Wi-Fi está dañado.")
+      }
+      val resolvedCount = pageCount.coerceAtLeast(0)
+      val safePage = if (resolvedCount > 0) initialPage.coerceIn(0, resolvedCount - 1) else 0
+      val now = System.currentTimeMillis()
+      val record = PdfDocumentRecord(
+        id = id,
+        title = cleanTitle,
+        sourceUri = Uri.fromFile(destFile).toString(),
+        localCopyPath = destFile.absolutePath,
+        collectionId = null,
+        pageCount = resolvedCount,
+        currentPage = safePage,
+        fileSizeBytes = destFile.length(),
+        isFavorite = false,
+        addedAt = now,
+        lastOpenedAt = now,
+      )
+      db.insertDocument(record)
+      refreshLibrary()
+      record
+    }
+  }
+
+  suspend fun readDocumentPdfBytes(document: PdfDocumentRecord): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+      document.localCopyPath?.let { path ->
+        val f = File(path)
+        if (f.exists() && f.canRead()) return@runCatching f.readBytes()
+      }
+      val uri = Uri.parse(document.sourceUri)
+      context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    }.getOrNull()
+  }
+
+  suspend fun getFolderDisplayName(treeUri: Uri): String = withContext(Dispatchers.IO) {
+    runCatching { DocumentFile.fromTreeUri(context, treeUri)?.name }.getOrNull()
+      ?.takeIf { it.isNotBlank() } ?: "Carpeta PDFs"
   }
 }

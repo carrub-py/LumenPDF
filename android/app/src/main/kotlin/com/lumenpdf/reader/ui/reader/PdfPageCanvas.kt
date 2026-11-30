@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,7 +92,8 @@ fun PdfPageView(
   notes: List<StickyNote>,
   onCommitStroke: (List<NormalizedPoint>) -> Unit,
   onEraseAt: (Float, Float) -> Unit,
-  onTapNewNote: (Float, Float) -> Unit,
+  onTapNewNote: (Float, Float, String) -> Unit,
+  onTapSignature: (Float, Float) -> Unit = { _, _ -> },
   onClickNote: (StickyNote) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -107,6 +111,7 @@ fun PdfPageView(
   val latestOnCommit by rememberUpdatedState(onCommitStroke)
   val latestOnErase by rememberUpdatedState(onEraseAt)
   val latestOnTapNote by rememberUpdatedState(onTapNewNote)
+  val latestOnTapSignature by rememberUpdatedState(onTapSignature)
 
   LaunchedEffect(engine, pageIndex) {
     if (dimension == null) {
@@ -172,7 +177,10 @@ fun PdfPageView(
               var cancelledByMultiTouch = false
               val tool = latestTool
 
-              if (tool == AnnotationTool.STICKY_NOTE) {
+              if (tool == AnnotationTool.STICKY_NOTE ||
+                tool == AnnotationTool.TEXT_BOX ||
+                tool == AnnotationTool.SIGNATURE
+              ) {
                 var movedTooMuch = false
                 while (true) {
                   val event = awaitPointerEvent(PointerEventPass.Main)
@@ -188,7 +196,11 @@ fun PdfPageView(
                     if (!movedTooMuch) {
                       change.consume()
                       val canonical = AnnotationGeometry.rotatePointViewToPage(startPt, latestRotation)
-                      latestOnTapNote(canonical.x, canonical.y)
+                      when (tool) {
+                        AnnotationTool.SIGNATURE -> latestOnTapSignature(canonical.x, canonical.y)
+                        AnnotationTool.TEXT_BOX -> latestOnTapNote(canonical.x, canonical.y, "TEXT")
+                        else -> latestOnTapNote(canonical.x, canonical.y, "PIN")
+                      }
                     }
                     break
                   }
@@ -297,34 +309,56 @@ fun PdfPageView(
         }
       }
 
-      // Sticky note pins
+      // Sticky note pins & inline free text boxes
       notes.forEach { note ->
-        val pinSizeDp = 30.dp
-        val halfPinPx = with(density) { (pinSizeDp / 2).toPx() }
         val viewPos = AnnotationGeometry.rotatePointPageToView(
           NormalizedPoint(note.normX, note.normY),
           normRotation,
         )
-        val xOffset = (viewPos.x * widthPx - halfPinPx).roundToInt()
-        val yOffset = (viewPos.y * heightPx - halfPinPx).roundToInt()
-
-        Surface(
-          shape = CircleShape,
-          color = Color(note.colorArgb),
-          shadowElevation = 4.dp,
-          modifier = Modifier
-            .offset { IntOffset(xOffset, yOffset) }
-            .size(pinSizeDp)
-            .border(2.dp, Color.White, CircleShape)
-            .clickable { onClickNote(note) },
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Rounded.StickyNote2,
-              contentDescription = "Ver nota",
-              tint = Color(0xFF1E222B),
-              modifier = Modifier.size(16.dp),
+        if (note.kind == "TEXT") {
+          val xOffset = (viewPos.x * widthPx).roundToInt().coerceIn(8, (widthPx - 80).coerceAtLeast(8))
+          val yOffset = (viewPos.y * heightPx).roundToInt().coerceIn(8, (heightPx - 40).coerceAtLeast(8))
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = Color(0xEBFFFFFF),
+            shadowElevation = 2.dp,
+            modifier = Modifier
+              .offset { IntOffset(xOffset, yOffset) }
+              .widthIn(min = 44.dp, max = 210.dp)
+              .border(1.5.dp, Color(note.colorArgb), RoundedCornerShape(6.dp))
+              .clickable { onClickNote(note) },
+          ) {
+            Text(
+              text = note.content,
+              style = MaterialTheme.typography.bodySmall,
+              color = Color(0xFF111827),
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
             )
+          }
+        } else {
+          val pinSizeDp = 30.dp
+          val halfPinPx = with(density) { (pinSizeDp / 2).toPx() }
+          val xOffset = (viewPos.x * widthPx - halfPinPx).roundToInt()
+          val yOffset = (viewPos.y * heightPx - halfPinPx).roundToInt()
+
+          Surface(
+            shape = CircleShape,
+            color = Color(note.colorArgb),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+              .offset { IntOffset(xOffset, yOffset) }
+              .size(pinSizeDp)
+              .border(2.dp, Color.White, CircleShape)
+              .clickable { onClickNote(note) },
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Rounded.StickyNote2,
+                contentDescription = "Ver nota",
+                tint = Color(0xFF1E222B),
+                modifier = Modifier.size(16.dp),
+              )
+            }
           }
         }
       }

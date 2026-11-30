@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, CheckCircle2, Cloud, FileText, Keyboard, RefreshCw, Upload, Wrench, X } from 'lucide-react';
+import {
+  ArrowDownCircle,
+  BookOpen,
+  CheckCircle2,
+  Cloud,
+  FileText,
+  Keyboard,
+  RefreshCw,
+  Upload,
+  Wifi,
+  Wrench,
+  X,
+} from 'lucide-react';
 import {
   AnnotationStroke,
   ComfortProfile,
@@ -10,9 +22,11 @@ import {
   LumenDatabaseState,
   PdfDocumentRecord,
   ReaderPreferences,
+  SavedSignature,
   StickyNote,
   SyncConfig,
 } from './types/lumen';
+import type { UpdateCheckResult, WifiServerStatus } from './types/global';
 import {
   buildRedmiPadCompatibleBackup,
   todayDayKey,
@@ -24,7 +38,7 @@ import { LibraryView } from './components/LibraryView';
 import { ReaderPane } from './components/ReaderPane';
 import { PomodoroControl } from './components/PomodoroControl';
 import { PdfToolboxModal } from './components/PdfToolboxModal';
-import { DriveSyncModal } from './components/DriveSyncModal';
+import { DriveSyncModal, SyncHubTab } from './components/DriveSyncModal';
 
 export const App: React.FC = () => {
   const [db, setDb] = useState<LumenDatabaseState>(EMPTY_DB_STATE);
@@ -34,6 +48,10 @@ export const App: React.FC = () => {
   const [splitDocId, setSplitDocId] = useState<string | null>(null);
   const [showToolbox, setShowToolbox] = useState(false);
   const [showDriveSync, setShowDriveSync] = useState(false);
+  const [syncModalTab, setSyncModalTab] = useState<SyncHubTab>('WIFI');
+  const [wifiStatus, setWifiStatus] = useState<WifiServerStatus | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [handoffPageMap, setHandoffPageMap] = useState<Record<string, number>>({});
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -393,6 +411,30 @@ export const App: React.FC = () => {
       } else if (sc?.mode === 'GOOGLE_DRIVE_API' && sc.autoSyncEnabled) {
         runCloudSync(sc, true);
       }
+
+      // Start Wi-Fi LAN Sync server automatically if enabled
+      if (merged.wifiSyncEnabled !== false) {
+        const ws = await window.lumenApi.wifiToggle(true);
+        if (active) setWifiStatus(ws);
+      } else {
+        const ws = await window.lumenApi.wifiGetStatus();
+        if (active) setWifiStatus(ws);
+      }
+
+      // Setup local watched folders and scan for newly dropped PDFs
+      const watched = merged.watchedFolders || [];
+      if (watched.length > 0) {
+        await window.lumenApi.setWatchedFolders(watched);
+        const found = await window.lumenApi.scanWatchedFolders(watched);
+        if (found.length > 0) {
+          await importFilesIntoLibrary(found, null, false, true);
+        }
+      }
+
+      // Silent GitHub Releases update check in background
+      window.lumenApi.checkForUpdates().then((info) => {
+        if (active) setUpdateInfo(info);
+      });
     })();
 
     const unsubExt = window.lumenApi.onExternalPdfs((files) => {
@@ -401,13 +443,102 @@ export const App: React.FC = () => {
     const unsubWatch = window.lumenApi.onSyncFolderChanged(() => {
       runCloudSync(undefined, true);
     });
+    const unsubWatchedFolders = window.lumenApi.onWatchedFolderPdfs((files) => {
+      if (files.length > 0) {
+        importFilesIntoLibrary(files, null, false, false);
+      }
+    });
+    const unsubWifiMerge = window.lumenApi.onWifiMergeRequest(({ reqId, remoteBackupJson }) => {
+      let current = dbRef.current;
+      let addedCount = 0;
+      if (remoteBackupJson) {
+        try {
+          const remotePayload = JSON.parse(remoteBackupJson) as LumenBackupPayload;
+          const merged = mergeBidirectionalSync(current, remotePayload);
+          current = merged.nextState;
+          addedCount = merged.annotationsAddedOrUpdated;
+          dbRef.current = current;
+          setDb(current);
+          persistState(current);
+        } catch {
+          // Ignore malformed remote JSON
+        }
+      }
+      const outJson = JSON.stringify(buildRedmiPadCompatibleBackup(current));
+      window.lumenApi.wifiSendMergeResponse(reqId, outJson);
+      window.lumenApi.wifiGetStatus().then(setWifiStatus);
+      notify(
+        addedCount > 0
+          ? `Wi-Fi Sync: +${addedCount} marcas/notas sincronizadas con Android`
+          : 'Wi-Fi Sync completado con Android',
+      );
+    });
+    const unsubWifiPdf = window.lumenApi.onWifiPdfReceived(async (file) => {
+      await importFilesIntoLibrary(
+        [{ filePath: file.filePath, title: file.title, fileSizeBytes: file.fileSizeBytes }],
+        null,
+        Boolean(file.openNow),
+        false,
+      );
+      if (file.openNow && typeof file.pageIndex === 'number') {
+        const match = dbRef.current.documents.find(
+          (d) => d.title.trim().toLowerCase() === file.title.trim().toLowerCase(),
+        );
+        if (match) {
+          setHandoffPageMap((prev) => ({ ...prev, [match.id]: file.pageIndex! }));
+        }
+      }
+      window.lumenApi.wifiGetStatus().then(setWifiStatus);
+    });
+    const unsubWifiHandoff = window.lumenApi.onWifiHandoffOpen(({ title, pageIndex }) => {
+      const match = dbRef.current.documents.find(
+        (d) => d.title.trim().toLowerCase() === title.trim().toLowerCase(),
+      );
+      if (match) {
+        updateDb((prev) => ({
+          ...prev,
+          documents: prev.documents.map((d) =>
+            d.id === match.id ? { ...d, currentPage: pageIndex, lastOpenedAt: Date.now() } : d,
+          ),
+        }));
+        setOpenTabIds((prev) => (prev.includes(match.id) ? prev : [...prev, match.id]));
+        setActiveTab(match.id);
+        setHandoffPageMap((prev) => ({ ...prev, [match.id]: pageIndex }));
+        notify(`Continuando desde Android: ${match.title} (Pág. ${pageIndex + 1})`);
+      } else {
+        notify(`Handoff recibido para "${title}", pero todavía no se sincronizó el archivo PDF.`);
+      }
+      window.lumenApi.wifiGetStatus().then(setWifiStatus);
+    });
 
     return () => {
       active = false;
       unsubExt();
       unsubWatch();
+      unsubWatchedFolders();
+      unsubWifiMerge();
+      unsubWifiPdf();
+      unsubWifiHandoff();
     };
   }, []);
+
+  // Keep Wi-Fi server snapshot continuously aware of library files + active PDF & page for Handoff
+  useEffect(() => {
+    if (!ready) return;
+    const curDoc = activeTab !== 'LIBRARY' ? db.documents.find((d) => d.id === activeTab) || null : null;
+    window.lumenApi.wifiUpdateSnapshot(
+      db.documents.map((d) => ({
+        id: d.id,
+        title: d.title,
+        filePath: d.filePath,
+        pageCount: d.pageCount,
+        currentPage: d.currentPage,
+        fileSizeBytes: d.fileSizeBytes,
+      })),
+      curDoc?.title || null,
+      curDoc?.currentPage || 0,
+    );
+  }, [ready, db.documents, activeTab]);
 
   // Periodic background poll for Google Drive API mode every 4 minutes
   useEffect(() => {
@@ -644,6 +775,46 @@ export const App: React.FC = () => {
           })}
         </div>
 
+        {/* Update Available Pill */}
+        {updateInfo?.hasUpdate && (
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+            title={`Nueva versión v${updateInfo.latestVersion} disponible en GitHub`}
+            onClick={() =>
+              window.lumenApi.openExternal(updateInfo.downloadUrl || updateInfo.releaseUrl)
+            }
+          >
+            <ArrowDownCircle size={14} /> v{updateInfo.latestVersion}
+          </button>
+        )}
+
+        {/* Direct Wi-Fi Local Sync & Handoff Button */}
+        <button
+          type="button"
+          className="btn"
+          style={{
+            height: 32,
+            padding: '0 10px',
+            fontSize: 12.5,
+            borderColor: wifiStatus?.running ? 'rgba(76, 217, 140, 0.45)' : undefined,
+          }}
+          title={
+            wifiStatus?.running
+              ? `Wi-Fi Local activo (${wifiStatus.ip}:${wifiStatus.port} • PIN ${wifiStatus.pin})`
+              : 'Sincronización directa por Wi-Fi local con Android'
+          }
+          onClick={() => {
+            window.lumenApi.wifiGetStatus().then(setWifiStatus);
+            setSyncModalTab('WIFI');
+            setShowDriveSync(true);
+          }}
+        >
+          <Wifi size={14} color={wifiStatus?.running ? 'var(--success)' : 'var(--text-muted)'} />
+          <span>{wifiStatus?.running ? `Wi-Fi` : 'Wi-Fi Off'}</span>
+        </button>
+
         {/* Direct Google Drive Sync Status Button */}
         <button
           type="button"
@@ -655,7 +826,10 @@ export const App: React.FC = () => {
             borderColor: syncConfig.mode !== 'NONE' ? 'rgba(76, 217, 140, 0.45)' : undefined,
           }}
           title="Sincronización con Google Drive / Nube / Android"
-          onClick={() => setShowDriveSync(true)}
+          onClick={() => {
+            setSyncModalTab(syncConfig.mode === 'GOOGLE_DRIVE_API' ? 'GDRIVE_API' : 'FOLDER');
+            setShowDriveSync(true);
+          }}
         >
           {isSyncing ? (
             <>
@@ -772,10 +946,15 @@ export const App: React.FC = () => {
             isPrimaryPane={true}
             isSplitActive={splitDoc !== null}
             preferences={db.preferences}
+            savedSignature={db.savedSignature || null}
+            handoffTargetPage={handoffPageMap[activeDoc.id] ?? null}
             strokes={db.strokes.filter((s) => s.documentId === activeDoc.id)}
             notes={db.notes.filter((n) => n.documentId === activeDoc.id)}
             bookmarks={db.bookmarks.filter((b) => b.documentId === activeDoc.id)}
             onUpdatePreferences={updatePreferences}
+            onSaveSignature={(sig: SavedSignature | null) =>
+              updateDb((prev) => ({ ...prev, savedSignature: sig }))
+            }
             onApplyProfile={applyComfortProfile}
             onUpdateProgress={(docId, currentPage, pageCount) =>
               updateDbAndSync((prev) => ({
@@ -873,10 +1052,15 @@ export const App: React.FC = () => {
               isPrimaryPane={false}
               isSplitActive={true}
               preferences={db.preferences}
+              savedSignature={db.savedSignature || null}
+              handoffTargetPage={handoffPageMap[splitDoc.id] ?? null}
               strokes={db.strokes.filter((s) => s.documentId === splitDoc.id)}
               notes={db.notes.filter((n) => n.documentId === splitDoc.id)}
               bookmarks={db.bookmarks.filter((b) => b.documentId === splitDoc.id)}
               onUpdatePreferences={updatePreferences}
+              onSaveSignature={(sig: SavedSignature | null) =>
+                updateDb((prev) => ({ ...prev, savedSignature: sig }))
+              }
               onApplyProfile={applyComfortProfile}
               onUpdateProgress={(docId, currentPage, pageCount) =>
                 updateDbAndSync((prev) => ({
@@ -953,11 +1137,62 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Google Drive & Cloud Sync Hub Modal */}
+      {/* Wi-Fi LAN, Google Drive, Watched Folders & Updates Sync Hub Modal */}
       {showDriveSync && (
         <DriveSyncModal
+          initialTab={syncModalTab}
           syncConfig={syncConfig}
           isSyncing={isSyncing}
+          wifiSyncEnabled={db.wifiSyncEnabled !== false}
+          wifiStatus={wifiStatus}
+          watchedFolders={db.watchedFolders || []}
+          updateInfo={updateInfo}
+          onToggleWifiSync={async (enabled) => {
+            updateDb((prev) => ({ ...prev, wifiSyncEnabled: enabled }));
+            const status = await window.lumenApi.wifiToggle(enabled);
+            setWifiStatus(status);
+            notify(enabled ? `Wi-Fi Sync activado (${status.ip}:${status.port})` : 'Wi-Fi Sync desactivado');
+          }}
+          onRegenerateWifiPin={async () => {
+            const status = await window.lumenApi.wifiRegeneratePin();
+            setWifiStatus(status);
+            notify(`Nuevo PIN Wi-Fi generado: ${status.pin}`);
+          }}
+          onAddWatchedFolder={async () => {
+            const folder = await window.lumenApi.pickWatchedFolder();
+            if (!folder) return;
+            const current = dbRef.current.watchedFolders || [];
+            if (current.includes(folder)) return;
+            const next = [...current, folder];
+            updateDb((prev) => ({ ...prev, watchedFolders: next }));
+            await window.lumenApi.setWatchedFolders(next);
+            const found = await window.lumenApi.scanWatchedFolders([folder]);
+            const added = await importFilesIntoLibrary(found, null, false, true);
+            notify(
+              added > 0
+                ? `Carpeta vigilada agregada (+${added} PDFs importados)`
+                : 'Carpeta vigilada agregada correctamente',
+            );
+          }}
+          onRemoveWatchedFolder={(folder) => {
+            const next = (dbRef.current.watchedFolders || []).filter((f) => f !== folder);
+            updateDb((prev) => ({ ...prev, watchedFolders: next }));
+            window.lumenApi.setWatchedFolders(next);
+            notify('Carpeta quitada de vigilancia');
+          }}
+          onScanWatchedFoldersNow={async () => {
+            const folders = dbRef.current.watchedFolders || [];
+            const found = await window.lumenApi.scanWatchedFolders(folders);
+            const added = await importFilesIntoLibrary(found, null, false, true);
+            notify(added > 0 ? `Se importaron ${added} PDFs nuevos` : 'No hay PDFs nuevos en las carpetas vigiladas');
+          }}
+          onCheckUpdatesNow={async () => {
+            const info = await window.lumenApi.checkForUpdates();
+            setUpdateInfo(info);
+            if (!info.ok) notify(`No se pudo comprobar actualizaciones: ${info.error || 'sin conexión'}`);
+            else if (info.hasUpdate) notify(`¡Hay una nueva versión disponible: v${info.latestVersion}!`);
+            else notify(`Ya tenés la última versión (v${info.currentVersion})`);
+          }}
           onUpdateSyncConfig={updateSyncConfig}
           onRunSyncNow={(override) => runCloudSync(override, false)}
           onExportBackup={handleExportBackup}
@@ -1006,6 +1241,7 @@ export const App: React.FC = () => {
                 ['H / S', 'Resaltador libre / Línea recta'],
                 ['U / R', 'Subrayar / Recuadro'],
                 ['P / E / N', 'Lápiz / Borrador / Nota'],
+                ['T / G', 'Cuadro de texto / Firma guardada'],
                 ['B / F11', 'Marcador / Pantalla completa'],
               ].map(([keys, desc]) => (
                 <div key={keys} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 0', borderBottom: '1px solid var(--border)' }}>

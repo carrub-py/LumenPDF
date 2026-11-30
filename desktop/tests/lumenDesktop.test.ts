@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import {
   argbToHex,
+  buildAnkiFlashcardsCsv,
   buildRedmiPadCompatibleBackup,
   buildStudyNotesSummaryText,
+  compareSemver,
   computeFitToWidthZoom,
   computeStreakDays,
   findSearchMatchRanges,
@@ -18,6 +20,7 @@ import {
   rotatePointViewToPage,
   simplifyPoints,
   snapStraightLine,
+  stampSignatureStrokes,
 } from '../src/utils/geometry';
 import {
   exportAnnotatedPdfBytes,
@@ -388,5 +391,64 @@ describe('LumenPDF Desktop geometry, sync, and PDF toolbox', () => {
       { start: 26, end: 29 },
     ]);
     expect(findSearchMatchRanges('hola', 'a')).toEqual([]);
+  });
+
+  it('compares semver versions, exports Anki flashcards CSV, and stamps saved signatures', () => {
+    expect(compareSemver('2.4.0', '2.3.0')).toBeGreaterThan(0);
+    expect(compareSemver('v2.4.0', '2.4.0')).toBe(0);
+    expect(compareSemver('2.3.1', '2.4.0')).toBeLessThan(0);
+
+    const csv = buildAnkiFlashcardsCsv(
+      'Biología Celular',
+      [{ id: 'b1', documentId: 'd1', pageIndex: 4, label: 'Mitosis', createdAt: 1 }],
+      [
+        {
+          id: 'n1',
+          documentId: 'd1',
+          pageIndex: 2,
+          normX: 0.5,
+          normY: 0.5,
+          colorArgb: LUMEN_MARKER_COLORS[0].argb,
+          content: '"¿Qué es ATP?"\n\nMoneda energética celular',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'n2',
+          documentId: 'd1',
+          pageIndex: 5,
+          normX: 0.2,
+          normY: 0.3,
+          colorArgb: LUMEN_MARKER_COLORS[1].argb,
+          content: 'ADN :: Ácido desoxirribonucleico',
+          kind: 'TEXT',
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+    );
+    expect(csv.startsWith('\uFEFFFront,Back,Tags')).toBe(true);
+    expect(csv).toContain('¿Qué es ATP?');
+    expect(csv).toContain('Moneda energética celular');
+    expect(csv).toContain('ADN,Ácido desoxirribonucleico');
+    expect(csv).toContain('Mitosis');
+
+    const stamped = stampSignatureStrokes(
+      [
+        [
+          { x: 0, y: 0.5 },
+          { x: 1, y: 0.5 },
+        ],
+      ],
+      0.5,
+      0.8,
+      'doc-1',
+      0,
+      -15658735,
+    );
+    expect(stamped).toHaveLength(1);
+    expect(stamped[0].tool).toBe('PEN');
+    expect(stamped[0].points[0].x).toBeCloseTo(0.38, 2);
+    expect(stamped[0].points[1].x).toBeCloseTo(0.62, 2);
   });
 });

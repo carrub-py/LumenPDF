@@ -15,6 +15,21 @@ import {
   stopWatchingSyncFolder,
   writeSyncFolderMerged,
 } from './driveSync';
+import {
+  getWifiServerStatus,
+  regenerateWifiPin,
+  resolvePendingWifiMerge,
+  startWifiSyncServer,
+  stopWifiSyncServer,
+  updateWifiSnapshot,
+  WifiDocSummary,
+} from './wifiSync';
+import {
+  pickWatchedFolder,
+  scanFoldersForPdfs,
+  setWatchedFolders,
+  stopAllWatchedFolders,
+} from './watchedFolders';
 
 let mainWindow: BrowserWindow | null = null;
 const pendingLaunchFiles: string[] = [];
@@ -320,7 +335,9 @@ if (!gotLock) {
         filters: [
           ext === 'json'
             ? { name: 'Respaldo LumenPDF (.json)', extensions: ['json'] }
-            : { name: 'Resumen de notas (.md, .txt)', extensions: ['md', 'txt'] },
+            : ext === 'csv'
+              ? { name: 'Flashcards Anki (.csv)', extensions: ['csv'] }
+              : { name: 'Resumen de notas (.md, .txt)', extensions: ['md', 'txt'] },
         ],
       });
       if (res.canceled || !res.filePath) return null;
@@ -407,6 +424,97 @@ if (!gotLock) {
       return true;
     });
 
+    // --- Direct Wi-Fi LAN Sync & Live Handoff ---
+    ipcMain.handle('lumen:wifi-status', () => getWifiServerStatus());
+    ipcMain.handle('lumen:wifi-toggle', async (_event, enabled: boolean) => {
+      if (enabled) return startWifiSyncServer(() => mainWindow);
+      return stopWifiSyncServer();
+    });
+    ipcMain.handle('lumen:wifi-regenerate-pin', () => {
+      regenerateWifiPin();
+      return getWifiServerStatus();
+    });
+    ipcMain.handle(
+      'lumen:wifi-update-snapshot',
+      (_event, docs: WifiDocSummary[], currentTitle: string | null, currentPage: number) => {
+        updateWifiSnapshot(docs, currentTitle, currentPage);
+        return true;
+      },
+    );
+    ipcMain.handle('lumen:wifi-merge-response', (_event, reqId: string, mergedJson: string) => {
+      resolvePendingWifiMerge(reqId, mergedJson);
+      return true;
+    });
+
+    // --- Watched Local Folders (auto-import new PDFs) ---
+    ipcMain.handle('lumen:pick-watched-folder', () => pickWatchedFolder());
+    ipcMain.handle('lumen:set-watched-folders', (_event, folders: string[]) => {
+      setWatchedFolders(folders, () => mainWindow);
+      return true;
+    });
+    ipcMain.handle('lumen:scan-watched-folders', (_event, folders: string[]) =>
+      scanFoldersForPdfs(folders),
+    );
+
+    // --- In-App GitHub Release Update Checker ---
+    ipcMain.handle('lumen:check-updates', async () => {
+      const currentVersion = app.getVersion();
+      try {
+        const resp = await fetch('https://api.github.com/repos/carrub-py/LumenPDF/releases/latest', {
+          headers: { 'User-Agent': `LumenPDF-Desktop/${currentVersion}` },
+        });
+        if (!resp.ok) {
+          return {
+            ok: false,
+            hasUpdate: false,
+            currentVersion,
+            latestVersion: currentVersion,
+            releaseUrl: 'https://github.com/carrub-py/LumenPDF/releases',
+            downloadUrl: null,
+            error: resp.status === 404 ? 'Todavía no hay lanzamientos publicados en GitHub.' : `HTTP ${resp.status}`,
+          };
+        }
+        const json = (await resp.json()) as {
+          tag_name?: string;
+          html_url?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string }>;
+        };
+        const latestVersion = (json.tag_name || currentVersion).replace(/^v/i, '');
+        const parse = (v: string) => v.split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+        const a = parse(latestVersion);
+        const b = parse(currentVersion);
+        let cmp = 0;
+        for (let i = 0; i < Math.max(a.length, b.length, 3); i++) {
+          if ((a[i] || 0) !== (b[i] || 0)) {
+            cmp = (a[i] || 0) - (b[i] || 0);
+            break;
+          }
+        }
+        const setupAsset = (json.assets || []).find((as) =>
+          (as.name || '').toLowerCase().endsWith('.exe'),
+        );
+        return {
+          ok: true,
+          hasUpdate: cmp > 0,
+          currentVersion,
+          latestVersion,
+          releaseUrl: json.html_url || 'https://github.com/carrub-py/LumenPDF/releases/latest',
+          downloadUrl: setupAsset?.browser_download_url || json.html_url || null,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          hasUpdate: false,
+          currentVersion,
+          latestVersion: currentVersion,
+          releaseUrl: 'https://github.com/carrub-py/LumenPDF/releases',
+          downloadUrl: null,
+          error: (err as Error).message,
+        };
+      }
+    });
+
     // Optional Windows laptop WMI hardware brightness (gracefully no-ops on desktop monitors)
     ipcMain.handle('lumen:set-hardware-brightness', async (_event, percent: number) => {
       const clamped = Math.max(5, Math.min(100, Math.round(percent)));
@@ -427,6 +535,9 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
+    stopWifiSyncServer();
+    stopAllWatchedFolders();
+    stopWatchingSyncFolder();
     app.quit();
   });
 }

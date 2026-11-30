@@ -104,6 +104,7 @@ export function mergeBidirectionalSync(
         normY: n.normY,
         colorArgb: n.colorArgb,
         content: n.content,
+        kind: n.kind === 'TEXT' ? 'TEXT' : 'PIN',
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,
       });

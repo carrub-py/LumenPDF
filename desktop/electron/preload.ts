@@ -39,7 +39,7 @@ contextBridge.exposeInMainWorld('lumenApi', {
     ipcRenderer.invoke('lumen:read-thumbnail', docId),
   savePdfDialog: (defaultName: string, bytes: Uint8Array): Promise<string | null> =>
     ipcRenderer.invoke('lumen:save-pdf-dialog', defaultName, bytes),
-  saveTextDialog: (defaultName: string, content: string, ext: 'json' | 'md'): Promise<string | null> =>
+  saveTextDialog: (defaultName: string, content: string, ext: 'json' | 'md' | 'csv'): Promise<string | null> =>
     ipcRenderer.invoke('lumen:save-text-dialog', defaultName, content, ext),
   openJsonBackup: (): Promise<string | null> => ipcRenderer.invoke('lumen:open-json-backup'),
   openPdfBytesForPrint: (suggestedName: string, bytes: Uint8Array): Promise<boolean> =>
@@ -79,4 +79,53 @@ contextBridge.exposeInMainWorld('lumenApi', {
     ipcRenderer.on('lumen:sync-folder-changed', listener);
     return () => ipcRenderer.removeListener('lumen:sync-folder-changed', listener);
   },
+
+  // Wi-Fi Local Direct Sync & Handoff
+  wifiGetStatus: () => ipcRenderer.invoke('lumen:wifi-status'),
+  wifiToggle: (enabled: boolean) => ipcRenderer.invoke('lumen:wifi-toggle', enabled),
+  wifiRegeneratePin: () => ipcRenderer.invoke('lumen:wifi-regenerate-pin'),
+  wifiUpdateSnapshot: (docs: unknown[], currentTitle: string | null, currentPage: number) =>
+    ipcRenderer.invoke('lumen:wifi-update-snapshot', docs, currentTitle, currentPage),
+  wifiSendMergeResponse: (reqId: string, mergedJson: string) =>
+    ipcRenderer.invoke('lumen:wifi-merge-response', reqId, mergedJson),
+  onWifiMergeRequest: (callback: (payload: { reqId: string; remoteBackupJson: string | null }) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { reqId: string; remoteBackupJson: string | null },
+    ) => callback(payload);
+    ipcRenderer.on('lumen:wifi-merge-request', listener);
+    return () => ipcRenderer.removeListener('lumen:wifi-merge-request', listener);
+  },
+  onWifiPdfReceived: (
+    callback: (payload: PickedPdfInfo & { openNow?: boolean; pageIndex?: number }) => void,
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: PickedPdfInfo & { openNow?: boolean; pageIndex?: number },
+    ) => callback(payload);
+    ipcRenderer.on('lumen:wifi-pdf-received', listener);
+    return () => ipcRenderer.removeListener('lumen:wifi-pdf-received', listener);
+  },
+  onWifiHandoffOpen: (callback: (payload: { title: string; pageIndex: number }) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { title: string; pageIndex: number },
+    ) => callback(payload);
+    ipcRenderer.on('lumen:wifi-handoff-open', listener);
+    return () => ipcRenderer.removeListener('lumen:wifi-handoff-open', listener);
+  },
+
+  // Watched Local Folders
+  pickWatchedFolder: (): Promise<string | null> => ipcRenderer.invoke('lumen:pick-watched-folder'),
+  setWatchedFolders: (folders: string[]) => ipcRenderer.invoke('lumen:set-watched-folders', folders),
+  scanWatchedFolders: (folders: string[]): Promise<PickedPdfInfo[]> =>
+    ipcRenderer.invoke('lumen:scan-watched-folders', folders),
+  onWatchedFolderPdfs: (callback: (files: PickedPdfInfo[]) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, files: PickedPdfInfo[]) => callback(files);
+    ipcRenderer.on('lumen:watched-folder-pdfs', listener);
+    return () => ipcRenderer.removeListener('lumen:watched-folder-pdfs', listener);
+  },
+
+  // In-app Update Checker
+  checkForUpdates: () => ipcRenderer.invoke('lumen:check-updates'),
 });

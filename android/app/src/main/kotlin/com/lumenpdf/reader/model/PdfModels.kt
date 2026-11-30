@@ -42,6 +42,8 @@ enum class AnnotationTool(val label: String) {
   PEN("Lápiz"),
   ERASER("Borrador"),
   STICKY_NOTE("Nota"),
+  TEXT_BOX("Texto"),
+  SIGNATURE("Firma"),
 }
 
 enum class LibrarySort(val label: String) {
@@ -78,6 +80,7 @@ data class StickyNote(
   val content: String,
   val createdAt: Long,
   val updatedAt: Long,
+  val kind: String = "PIN",
 )
 
 data class PdfBookmark(
@@ -198,7 +201,14 @@ data class ReaderPreferences(
   val appDarkMode: Boolean? = null,
   val linkedDriveSyncUri: String? = null,
   val linkedDriveSyncName: String? = null,
+  val linkedDrivePdfFolderUri: String? = null,
+  val linkedDrivePdfFolderName: String? = null,
   val autoSyncOnOpen: Boolean = true,
   val lastDriveSyncAt: Long = 0L,
   val lastDriveSyncSummary: String? = null,
+  val lastWifiHost: String? = null,
+  val lastWifiPort: Int = 47833,
+  val lastWifiPin: String? = null,
+  val lastWifiDeviceName: String? = null,
+  val savedSignatureJson: String? = null,
 )

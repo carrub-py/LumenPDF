@@ -646,6 +646,28 @@ body,
   transform: translate(-50%, -50%) scale(1.15);
 }
 
+/* Inline Free Text Box on PDF */
+.inline-text-box {
+  position: absolute;
+  max-width: 52%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1.5px solid #2b4c8c;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  text-align: left;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  z-index: 12;
+}
+.inline-text-box:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+
 /* Popover & Modal */
 .popover-card {
   position: absolute;

@@ -30,10 +30,12 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatUnderlined
+import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.HorizontalRule
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -201,9 +203,23 @@ fun AnnotationDock(
                 selected = preferences.activeTool == AnnotationTool.STICKY_NOTE,
                 onClick = { onSelectTool(AnnotationTool.STICKY_NOTE) },
               )
+              ToolButton(
+                label = "Texto",
+                icon = Icons.Rounded.Title,
+                selected = preferences.activeTool == AnnotationTool.TEXT_BOX,
+                onClick = { onSelectTool(AnnotationTool.TEXT_BOX) },
+              )
+              ToolButton(
+                label = "Firma",
+                icon = Icons.Rounded.Gesture,
+                selected = preferences.activeTool == AnnotationTool.SIGNATURE,
+                onClick = { onSelectTool(AnnotationTool.SIGNATURE) },
+              )
 
               if (preferences.activeTool != AnnotationTool.ERASER &&
-                preferences.activeTool != AnnotationTool.STICKY_NOTE
+                preferences.activeTool != AnnotationTool.STICKY_NOTE &&
+                preferences.activeTool != AnnotationTool.TEXT_BOX &&
+                preferences.activeTool != AnnotationTool.SIGNATURE
               ) {
                 VerticalDivider(modifier = Modifier.height(24.dp))
                 widthPresets.forEach { (normWidth, dotSize) ->
@@ -345,6 +361,18 @@ fun AnnotationDock(
             contentDescription = "Nota adhesiva",
             selected = preferences.activeTool == AnnotationTool.STICKY_NOTE,
             onClick = { onSelectTool(AnnotationTool.STICKY_NOTE) },
+          )
+          CompactToolIcon(
+            icon = Icons.Rounded.Title,
+            contentDescription = "Cuadro de texto",
+            selected = preferences.activeTool == AnnotationTool.TEXT_BOX,
+            onClick = { onSelectTool(AnnotationTool.TEXT_BOX) },
+          )
+          CompactToolIcon(
+            icon = Icons.Rounded.Gesture,
+            contentDescription = "Firma guardada",
+            selected = preferences.activeTool == AnnotationTool.SIGNATURE,
+            onClick = { onSelectTool(AnnotationTool.SIGNATURE) },
           )
 
           if (isTranslucentTool) {
