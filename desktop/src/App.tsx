@@ -4,8 +4,10 @@ import {
   BookOpen,
   CheckCircle2,
   Cloud,
+  Columns2,
   FileText,
   Keyboard,
+  Layers,
   RefreshCw,
   Upload,
   Wifi,
@@ -39,13 +41,17 @@ import { ReaderPane } from './components/ReaderPane';
 import { PomodoroControl } from './components/PomodoroControl';
 import { PdfToolboxModal } from './components/PdfToolboxModal';
 import { DriveSyncModal, SyncHubTab } from './components/DriveSyncModal';
+import { AnkiHubView } from './components/AnkiHubView';
 
 export const App: React.FC = () => {
   const [db, setDb] = useState<LumenDatabaseState>(EMPTY_DB_STATE);
   const [ready, setReady] = useState(false);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
-  const [activeTab, setActiveTab] = useState<'LIBRARY' | string>('LIBRARY');
+  const [activeTab, setActiveTab] = useState<'LIBRARY' | 'ANKI' | string>('LIBRARY');
   const [splitDocId, setSplitDocId] = useState<string | null>(null);
+  const [splitAnki, setSplitAnki] = useState(false);
+  const [ankiDueBadge, setAnkiDueBadge] = useState(0);
+  const [pendingAnkiImports, setPendingAnkiImports] = useState<string[]>([]);
   const [showToolbox, setShowToolbox] = useState(false);
   const [showDriveSync, setShowDriveSync] = useState(false);
   const [syncModalTab, setSyncModalTab] = useState<SyncHubTab>('WIFI');
@@ -511,9 +517,28 @@ export const App: React.FC = () => {
       window.lumenApi.wifiGetStatus().then(setWifiStatus);
     });
 
+    const unsubExtAnki = window.lumenApi.onExternalAnkiPackages((paths) => {
+      if (paths.length > 0) {
+        setPendingAnkiImports((prev) => [...prev, ...paths]);
+        setActiveTab('ANKI');
+      }
+    });
+
+    // Preload Anki pending count & any CLI-launched .apkg / .colpkg files
+    window.lumenApi.ankiGetPendingFiles().then((files) => {
+      if (active && files.length > 0) {
+        setPendingAnkiImports((prev) => [...prev, ...files]);
+        setActiveTab('ANKI');
+      }
+    });
+    window.lumenApi.ankiGetStats().then((s) => {
+      if (active) setAnkiDueBadge(s.dueToday);
+    }).catch(() => {});
+
     return () => {
       active = false;
       unsubExt();
+      unsubExtAnki();
       unsubWatch();
       unsubWatchedFolders();
       unsubWifiMerge();
@@ -525,7 +550,10 @@ export const App: React.FC = () => {
   // Keep Wi-Fi server snapshot continuously aware of library files + active PDF & page for Handoff
   useEffect(() => {
     if (!ready) return;
-    const curDoc = activeTab !== 'LIBRARY' ? db.documents.find((d) => d.id === activeTab) || null : null;
+    const curDoc =
+      activeTab !== 'LIBRARY' && activeTab !== 'ANKI'
+        ? db.documents.find((d) => d.id === activeTab) || null
+        : null;
     window.lumenApi.wifiUpdateSnapshot(
       db.documents.map((d) => ({
         id: d.id,
@@ -673,13 +701,28 @@ export const App: React.FC = () => {
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingFiles(false);
-    const droppedPaths = Array.from(e.dataTransfer.files)
+    const allPaths = Array.from(e.dataTransfer.files)
       .map((f) => window.lumenApi.getPathForDroppedFile(f))
-      .filter((p) => p && p.toLowerCase().endsWith('.pdf'));
-    if (droppedPaths.length === 0) return;
-    const infos = await window.lumenApi.inspectFiles(droppedPaths);
-    await importFilesIntoLibrary(infos, null, true);
-    scheduleAutoSync();
+      .filter(Boolean);
+
+    const ankiPaths = allPaths.filter((p) => {
+      const lower = p.toLowerCase();
+      return lower.endsWith('.apkg') || lower.endsWith('.colpkg');
+    });
+    const pdfPaths = allPaths.filter((p) => p.toLowerCase().endsWith('.pdf'));
+
+    if (ankiPaths.length > 0) {
+      setPendingAnkiImports((prev) => [...prev, ...ankiPaths]);
+      if (pdfPaths.length === 0) {
+        setActiveTab('ANKI');
+      }
+    }
+
+    if (pdfPaths.length > 0) {
+      const infos = await window.lumenApi.inspectFiles(pdfPaths);
+      await importFilesIntoLibrary(infos, null, true);
+      scheduleAutoSync();
+    }
   };
 
   const handleExportBackup = async () => {
@@ -710,8 +753,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const activeDoc = activeTab !== 'LIBRARY' ? db.documents.find((d) => d.id === activeTab) || null : null;
-  const splitDoc = splitDocId ? db.documents.find((d) => d.id === splitDocId) || null : null;
+  const activeDoc =
+    activeTab !== 'LIBRARY' && activeTab !== 'ANKI'
+      ? db.documents.find((d) => d.id === activeTab) || null
+      : null;
+  const splitDoc = !splitAnki && splitDocId ? db.documents.find((d) => d.id === splitDocId) || null : null;
   const syncConfig = db.syncConfig || DEFAULT_SYNC_CONFIG;
   const brightnessDimAlpha = Math.max(0, Math.min(0.75, (1 - db.preferences.brightness) * 0.82));
 
@@ -744,6 +790,21 @@ export const App: React.FC = () => {
         >
           <BookOpen size={15} color="var(--primary)" />
           <span>Biblioteca</span>
+        </button>
+
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'ANKI' ? 'active' : ''}`}
+          onClick={() => setActiveTab('ANKI')}
+          title="Estudiar e importar mazos Anki (.apkg / .colpkg)"
+        >
+          <Layers size={15} color="var(--secondary)" />
+          <span>Anki</span>
+          {ankiDueBadge > 0 && (
+            <span className="anki-tab-badge">
+              {ankiDueBadge > 999 ? '999+' : ankiDueBadge}
+            </span>
+          )}
         </button>
 
         <div className="tabs-scroll">
@@ -846,6 +907,24 @@ export const App: React.FC = () => {
           )}
         </button>
 
+        {/* Split PDF + Anki quick toggle when reading a PDF */}
+        {activeDoc && (
+          <button
+            type="button"
+            className={`btn ${splitAnki ? 'btn-primary' : ''}`}
+            style={{ height: 32, padding: '0 10px', fontSize: 12.5 }}
+            title="Pantalla dividida: leer PDF a la izquierda y estudiar Anki a la derecha"
+            onClick={() => {
+              setSplitAnki((v) => {
+                if (!v) setSplitDocId(null);
+                return !v;
+              });
+            }}
+          >
+            <Columns2 size={14} /> PDF + Anki
+          </button>
+        )}
+
         <button
           type="button"
           className="btn"
@@ -870,7 +949,14 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Workspace */}
-      {activeTab === 'LIBRARY' || !activeDoc ? (
+      {activeTab === 'ANKI' ? (
+        <AnkiHubView
+          externalImportPaths={pendingAnkiImports}
+          onExternalImportsConsumed={() => setPendingAnkiImports([])}
+          onNotify={notify}
+          onDueCountChanged={setAnkiDueBadge}
+        />
+      ) : activeTab === 'LIBRARY' || !activeDoc ? (
         <LibraryView
           db={db}
           onOpenDocument={openDocumentTab}
@@ -1134,6 +1220,18 @@ export const App: React.FC = () => {
               onNotify={notify}
             />
           )}
+
+          {splitAnki && (
+            <div className="anki-split-pane">
+              <AnkiHubView
+                compact={true}
+                externalImportPaths={pendingAnkiImports}
+                onExternalImportsConsumed={() => setPendingAnkiImports([])}
+                onNotify={notify}
+                onDueCountChanged={setAnkiDueBadge}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -1258,7 +1356,9 @@ export const App: React.FC = () => {
       {isDraggingFiles && (
         <div className="drop-overlay">
           <Upload size={52} color="var(--primary)" />
-          <div style={{ fontSize: 20, fontWeight: 700 }}>Soltá tus archivos PDF para abrirlos en LumenPDF</div>
+          <div style={{ fontSize: 20, fontWeight: 700 }}>
+            Soltá archivos PDF o mazos Anki (.apkg / .colpkg) para importarlos
+          </div>
         </div>
       )}
 

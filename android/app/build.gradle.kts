@@ -12,8 +12,8 @@ android {
     applicationId = "com.lumenpdf.reader"
     minSdk = 23
     targetSdk = 36
-    versionCode = 6
-    versionName = "2.4.0"
+    versionCode = 7
+    versionName = "2.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -83,6 +83,9 @@ dependencies {
 
   // PDF text extraction, search, and Table of Contents (Outline)
   implementation(libs.pdfbox.android)
+
+  // Streaming Zstandard decompression for modern Anki 23.10+ (.apkg / .colpkg) packages (all 4 ABIs, minSdk 21+)
+  implementation("com.github.luben:zstd-jni:1.5.6-10@aar")
 
   // Compose
   implementation(libs.androidx.compose.ui)

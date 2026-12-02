@@ -1,14 +1,14 @@
 {
   "name": "lumen-pdf-desktop",
   "productName": "LumenPDF",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "author": "carrub-py",
-  "description": "LumenPDF Desktop — Lector, anotador y estudio de PDFs para Windows con sincronización Wi-Fi y Google Drive",
+  "description": "LumenPDF Desktop — Lector, anotador de PDFs y estudio interactivo de mazos Anki (.apkg/.colpkg) para Windows",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build:renderer": "vite build",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --external:node:sqlite --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
     "build": "npm run build:renderer && npm run build:electron",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -17,18 +17,23 @@
     "pack:win:all": "npm run build && electron-builder --win nsis dir --x64"
   },
   "dependencies": {
+    "fzstd": "^0.1.1",
+    "katex": "^0.16.21",
     "lucide-react": "^0.475.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "yauzl": "^3.2.0"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.7",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/yauzl": "^2.10.3",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^34.2.0",
+    "electron": "^35.2.0",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.3",
@@ -52,6 +57,18 @@
         "ext": "pdf",
         "name": "Documento PDF",
         "description": "Documento PDF de LumenPDF",
+        "role": "Viewer"
+      },
+      {
+        "ext": "apkg",
+        "name": "Mazo Anki (.apkg)",
+        "description": "Paquete de tarjetas Anki para LumenPDF",
+        "role": "Viewer"
+      },
+      {
+        "ext": "colpkg",
+        "name": "Colección Anki (.colpkg)",
+        "description": "Colección completa de tarjetas Anki para LumenPDF",
         "role": "Viewer"
       }
     ],

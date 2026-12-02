@@ -1467,12 +1467,46 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                     ))}
                   </div>
 
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button type="button" className="btn" style={{ flex: 1, fontSize: 11.8 }} onClick={handleExportSummary}>
                       <FileText size={13} /> Resumen (.md)
                     </button>
                     <button type="button" className="btn" style={{ flex: 1, fontSize: 11.8 }} onClick={handleExportAnkiCsv}>
                       <Layers size={13} /> Anki (.csv)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ width: '100%', fontSize: 11.8 }}
+                      disabled={notes.length === 0 && bookmarks.length === 0}
+                      onClick={async () => {
+                        const deckName = `PDF :: ${documentRecord.title}`;
+                        let added = 0;
+                        for (const n of notes) {
+                          if (!n.content.trim()) continue;
+                          await window.lumenApi.ankiCreateCard({
+                            deckName,
+                            front: `${documentRecord.title} — Página ${n.pageIndex + 1}`,
+                            back: n.content.trim(),
+                            tags: ['lumenpdf', `pag-${n.pageIndex + 1}`],
+                          });
+                          added++;
+                        }
+                        if (added === 0) {
+                          for (const bm of bookmarks) {
+                            await window.lumenApi.ankiCreateCard({
+                              deckName,
+                              front: `${documentRecord.title} — Marcador pág. ${bm.pageIndex + 1}`,
+                              back: bm.label,
+                              tags: ['lumenpdf', 'marcador'],
+                            });
+                            added++;
+                          }
+                        }
+                        onNotify(`Se crearon ${added} tarjetas en Anki Studio ("${deckName}")`);
+                      }}
+                    >
+                      <Layers size={13} /> Crear mazo en Anki Studio ({notes.length || bookmarks.length})
                     </button>
                   </div>
 

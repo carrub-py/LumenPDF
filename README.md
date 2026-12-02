@@ -6,9 +6,9 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/carrub-py/LumenPDF/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Lector, anotador y estudio personal de PDFs para Android (celulares y tablets) y Windows PC — con sincronización por Google Drive.**
+**Lector, anotador de PDFs y estudio interactivo de mazos Anki (`.apkg` / `.colpkg`) para Android (celulares y tablets) y Windows PC — con sincronización Wi-Fi local y Google Drive.**
 
-Sin publicidad, sin suscripciones, 100% offline cuando leés y diseñado para sesiones largas de lectura y estudio con cuidado visual.
+Sin publicidad, sin suscripciones, 100% offline cuando leés o estudiás y diseñado para sesiones largas con cuidado visual.
 
 ---
 
@@ -18,13 +18,20 @@ Descargá la última versión compilada desde **[Releases](https://github.com/ca
 
 | Plataforma | Archivo | Notas |
 | --- | --- | --- |
-| **Android (APK Universal)** | `LumenPDF-v2.4.0-Android-Universal.apk` | Android 6.0 – 16 (`minSdk 23`), celulares y tablets (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) |
-| **Windows PC (Instalador)** | `LumenPDF-v2.4.0-Windows-x64-Setup.exe` | Windows 10 / 11 (x64) — instala con accesos directos y asociación `.pdf` |
-| **Windows PC (Portable)** | `LumenPDF-v2.4.0-Windows-x64-Portable.zip` | Sin instalación — descomprimir y abrir `LumenPDF.exe` |
+| **Android (APK Universal)** | `LumenPDF-v2.5.0-Android-Universal.apk` | Android 6.0 – 16 (`minSdk 23`), celulares y tablets (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) |
+| **Windows PC (Instalador)** | `LumenPDF-v2.5.0-Windows-x64-Setup.exe` | Windows 10 / 11 (x64) — instala con accesos directos y asociación `.pdf`, `.apkg`, `.colpkg` |
+| **Windows PC (Portable)** | `LumenPDF-v2.5.0-Windows-x64-Portable.zip` | Sin instalación — descomprimir y abrir `LumenPDF.exe` |
 
 ---
 
 ## Características principales
+
+### Anki Studio integrado (PC y Android — `.apkg` / `.colpkg` sin límite de tamaño)
+- **Importación streaming para mazos gigantes:** soporta archivos `.apkg` y `.colpkg` de cualquier tamaño (incluso varios GB), tanto formato clásico (`anki2` / `anki21` + JSON) como formato moderno **Anki 23.10+** (`collection.anki21b` zstd + Protobuf), guardando tarjetas en SQLite en disco y multimedia en caché streaming sin llenar la RAM.
+- **Estudio interactivo y moderno:** temas *Oscuro, Claro, Sepia y OLED*, animación 3D al revelar, **gestos swipe en Android** y atajos de teclado en PC (`Espacio`, `1–4`, `R`, `Z`, `F`, `S`).
+- **4 modos de estudio:** **Repaso SRS** con intervalos reales, **Quiz de 4 opciones automáticas**, **Repaso libre (Cram)** y **Marcadas / Difíciles**.
+- **Contenido rico completo:** Cloze deletions interactivos (clic/toque para espiar), campo de escritura `{{type:...}}` con diff letra por letra, imágenes con zoom a pantalla completa, reproductor de audio (`[sound:...]`) con velocidad `0.75x–1.5x`, fórmulas matemáticas (KaTeX offline en PC) y **pizarra táctil (Scratchpad)** para practicar fórmulas, kanjis o esquemas.
+- **Conectado con tus PDFs:** vista dividida **PDF + Anki** en PC, creación rápida de mazos desde tus notas de cualquier PDF, calendario heatmap y buscador paginado en SQLite.
 
 ### Lectura cómoda y cuidado visual
 - **Control de brillo integrado:** en Android ajusta directo la ventana sin modificar el brillo global del sistema + gesto táctil en el borde izquierdo; en PC atenuador suave + soporte opcional de brillo WMI en notebooks.

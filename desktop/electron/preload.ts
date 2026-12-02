@@ -128,4 +128,42 @@ contextBridge.exposeInMainWorld('lumenApi', {
 
   // In-app Update Checker
   checkForUpdates: () => ipcRenderer.invoke('lumen:check-updates'),
+
+  // Anki Studio (.apkg / .colpkg streaming import + disk-backed SQLite SRS)
+  ankiPickPackages: (): Promise<string[]> => ipcRenderer.invoke('lumen:anki-pick-package'),
+  ankiGetPendingFiles: (): Promise<string[]> => ipcRenderer.invoke('lumen:anki-pending-files'),
+  ankiImportPackage: (filePath: string) => ipcRenderer.invoke('lumen:anki-import-package', filePath),
+  ankiListDecks: () => ipcRenderer.invoke('lumen:anki-list-decks'),
+  ankiGetQueue: (deckId: string, mode: string, limit?: number) =>
+    ipcRenderer.invoke('lumen:anki-get-queue', deckId, mode, limit),
+  ankiGetQuizChoices: (deckId: string, cardId: string, correctLabel: string) =>
+    ipcRenderer.invoke('lumen:anki-get-quiz-choices', deckId, cardId, correctLabel),
+  ankiAnswerCard: (cardId: string, rating: number, studyMode: string, durationMs: number) =>
+    ipcRenderer.invoke('lumen:anki-answer-card', cardId, rating, studyMode, durationMs),
+  ankiUndoReview: (cardId: string, reviewId: number, previousSnapshot: unknown) =>
+    ipcRenderer.invoke('lumen:anki-undo-review', cardId, reviewId, previousSnapshot),
+  ankiToggleFlag: (cardId: string) => ipcRenderer.invoke('lumen:anki-toggle-flag', cardId),
+  ankiToggleSuspend: (cardId: string) => ipcRenderer.invoke('lumen:anki-toggle-suspend', cardId),
+  ankiDeleteCard: (cardId: string) => ipcRenderer.invoke('lumen:anki-delete-card', cardId),
+  ankiResetDeck: (deckId: string) => ipcRenderer.invoke('lumen:anki-reset-deck', deckId),
+  ankiDeleteDeck: (deckId: string) => ipcRenderer.invoke('lumen:anki-delete-deck', deckId),
+  ankiCreateCard: (input: {
+    deckName: string;
+    front: string;
+    back: string;
+    tags?: string[];
+    isCloze?: boolean;
+  }) => ipcRenderer.invoke('lumen:anki-create-card', input),
+  ankiBrowseCards: (filter: unknown) => ipcRenderer.invoke('lumen:anki-browse-cards', filter),
+  ankiGetStats: () => ipcRenderer.invoke('lumen:anki-get-stats'),
+  onAnkiImportProgress: (callback: (progress: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: unknown) => callback(progress);
+    ipcRenderer.on('lumen:anki-import-progress', listener);
+    return () => ipcRenderer.removeListener('lumen:anki-import-progress', listener);
+  },
+  onExternalAnkiPackages: (callback: (filePaths: string[]) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, filePaths: string[]) => callback(filePaths);
+    ipcRenderer.on('lumen:open-external-anki', listener);
+    return () => ipcRenderer.removeListener('lumen:open-external-anki', listener);
+  },
 });

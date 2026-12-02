@@ -8,3 +8,9 @@ data object LibraryRoute : NavKey
 
 @Serializable
 data class ReaderRoute(val documentId: String) : NavKey
+
+@Serializable
+data object AnkiHubRoute : NavKey
+
+@Serializable
+data class AnkiStudyRoute(val deckId: String, val initialMode: String = "SRS") : NavKey

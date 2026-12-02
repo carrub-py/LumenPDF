@@ -14,6 +14,7 @@ export default defineConfig({
           'react-vendor': ['react', 'react-dom', 'lucide-react'],
           'pdfjs-vendor': ['pdfjs-dist'],
           'pdflib-vendor': ['pdf-lib'],
+          'katex-vendor': ['katex'],
         },
       },
     },

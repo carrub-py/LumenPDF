@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreVert
@@ -142,6 +143,7 @@ import kotlinx.coroutines.withContext
 fun LibraryScreen(
   viewModel: LibraryViewModel,
   onOpenDocument: (String) -> Unit,
+  onOpenAnkiStudio: () -> Unit = {},
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
@@ -253,6 +255,7 @@ fun LibraryScreen(
             onSortChange = viewModel::onSortChange,
             onToggleViewMode = viewModel::toggleViewMode,
             onToggleDarkMode = { viewModel.toggleAppTheme(effectiveDark) },
+            onOpenAnkiStudio = onOpenAnkiStudio,
             onOpenWifiSync = {
               showWifiSyncDialog = true
               viewModel.discoverWifiPcs()
@@ -842,6 +845,7 @@ private fun LibraryTopToolbar(
   onSortChange: (LibrarySort) -> Unit,
   onToggleViewMode: () -> Unit,
   onToggleDarkMode: () -> Unit,
+  onOpenAnkiStudio: () -> Unit,
   onOpenWifiSync: () -> Unit,
   onOpenStatsBackup: () -> Unit,
   onImportPdfs: () -> Unit,
@@ -868,6 +872,33 @@ private fun LibraryTopToolbar(
           color = MaterialTheme.colorScheme.onBackground,
           modifier = Modifier.weight(1f),
         )
+
+        Surface(
+          color = MaterialTheme.colorScheme.tertiaryContainer,
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onOpenAnkiStudio() },
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Layers,
+              contentDescription = "Anki Studio",
+              tint = MaterialTheme.colorScheme.onTertiaryContainer,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = "Anki",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+          }
+        }
 
         Surface(
           color = if (uiState.lastWifiHost != null) {
@@ -1033,6 +1064,34 @@ private fun LibraryTopToolbar(
       shape = RoundedCornerShape(14.dp),
       modifier = Modifier.weight(1f),
     )
+
+    // Anki Studio Pill (interactive .apkg / .colpkg flashcards)
+    Surface(
+      color = MaterialTheme.colorScheme.tertiaryContainer,
+      shape = RoundedCornerShape(14.dp),
+      modifier = Modifier
+        .clip(RoundedCornerShape(14.dp))
+        .clickable { onOpenAnkiStudio() },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Layers,
+          contentDescription = "Anki Studio",
+          tint = MaterialTheme.colorScheme.onTertiaryContainer,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+          text = "Anki",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+      }
+    }
 
     // Direct Wi-Fi LAN Sync & Handoff Pill
     Surface(

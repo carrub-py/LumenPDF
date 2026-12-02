@@ -20,7 +20,7 @@ data class AppUpdateInfo(
 )
 
 object UpdateChecker {
-  const val CURRENT_VERSION = "2.4.0"
+  const val CURRENT_VERSION = "2.5.0"
   private const val LATEST_RELEASE_API = "https://api.github.com/repos/carrub-py/LumenPDF/releases/latest"
   private const val RELEASES_PAGE = "https://github.com/carrub-py/LumenPDF/releases/latest"
 

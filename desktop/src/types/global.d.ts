@@ -1,4 +1,18 @@
 import type { LumenDatabaseState } from './lumen';
+import type {
+  AnkiAnswerResult,
+  AnkiBrowseFilter,
+  AnkiBrowseResult,
+  AnkiCardView,
+  AnkiDeckSummary,
+  AnkiImportProgress,
+  AnkiImportResult,
+  AnkiQuizChoice,
+  AnkiRating,
+  AnkiStudyMode,
+  AnkiStudyQueueResult,
+  AnkiStudyStats,
+} from './anki';
 
 export interface PickedPdfInfo {
   filePath: string;
@@ -130,6 +144,44 @@ export interface LumenDesktopBridge {
   onWatchedFolderPdfs: (callback: (files: PickedPdfInfo[]) => void) => () => void;
 
   checkForUpdates: () => Promise<UpdateCheckResult>;
+
+  ankiPickPackages: () => Promise<string[]>;
+  ankiGetPendingFiles: () => Promise<string[]>;
+  ankiImportPackage: (filePath: string) => Promise<AnkiImportResult>;
+  ankiListDecks: () => Promise<AnkiDeckSummary[]>;
+  ankiGetQueue: (deckId: string, mode: AnkiStudyMode, limit?: number) => Promise<AnkiStudyQueueResult>;
+  ankiGetQuizChoices: (
+    deckId: string,
+    cardId: string,
+    correctLabel: string,
+  ) => Promise<AnkiQuizChoice[]>;
+  ankiAnswerCard: (
+    cardId: string,
+    rating: AnkiRating,
+    studyMode: AnkiStudyMode,
+    durationMs: number,
+  ) => Promise<AnkiAnswerResult>;
+  ankiUndoReview: (
+    cardId: string,
+    reviewId: number,
+    previousSnapshot: AnkiAnswerResult['previousSnapshot'],
+  ) => Promise<boolean>;
+  ankiToggleFlag: (cardId: string) => Promise<boolean>;
+  ankiToggleSuspend: (cardId: string) => Promise<boolean>;
+  ankiDeleteCard: (cardId: string) => Promise<boolean>;
+  ankiResetDeck: (deckId: string) => Promise<number>;
+  ankiDeleteDeck: (deckId: string) => Promise<boolean>;
+  ankiCreateCard: (input: {
+    deckName: string;
+    front: string;
+    back: string;
+    tags?: string[];
+    isCloze?: boolean;
+  }) => Promise<AnkiCardView>;
+  ankiBrowseCards: (filter: AnkiBrowseFilter) => Promise<AnkiBrowseResult>;
+  ankiGetStats: () => Promise<AnkiStudyStats>;
+  onAnkiImportProgress: (callback: (progress: AnkiImportProgress) => void) => () => void;
+  onExternalAnkiPackages: (callback: (filePaths: string[]) => void) => () => void;
 }
 
 declare global {

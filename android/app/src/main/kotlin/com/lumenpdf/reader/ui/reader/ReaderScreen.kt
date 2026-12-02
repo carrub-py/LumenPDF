@@ -1296,6 +1296,45 @@ fun ReaderScreen(
                     saveAnkiLauncher.launch("${base}_anki.csv")
                   },
                 )
+                DropdownMenuItem(
+                  text = { Text("Enviar notas a Anki Studio") },
+                  leadingIcon = { Icon(Icons.Rounded.Style, null, tint = MaterialTheme.colorScheme.primary) },
+                  onClick = {
+                    showExportMenu = false
+                    val app = context.applicationContext as com.lumenpdf.reader.LumenPdfApp
+                    val docTitle = uiState.document?.title?.ifBlank { "Documento PDF" } ?: "Documento PDF"
+                    val notesList = uiState.notesByPage.values.flatten().filter { it.content.isNotBlank() }
+                    val bmList = uiState.bookmarks
+                    scope.launch {
+                      val deckName = "PDF :: $docTitle"
+                      var added = 0
+                      for (n in notesList) {
+                        app.ankiRepository.createManualCard(
+                          deckName = deckName,
+                          front = "$docTitle — Página ${n.pageIndex + 1}",
+                          back = n.content.trim(),
+                          tags = listOf("lumenpdf", "pag-${n.pageIndex + 1}"),
+                        )
+                        added++
+                      }
+                      if (added == 0) {
+                        for (bm in bmList) {
+                          app.ankiRepository.createManualCard(
+                            deckName = deckName,
+                            front = "$docTitle — Marcador pág. ${bm.pageIndex + 1}",
+                            back = bm.label,
+                            tags = listOf("lumenpdf", "marcador"),
+                          )
+                          added++
+                        }
+                      }
+                      snackbarHostState.showSnackbar(
+                        if (added > 0) "Se enviaron $added tarjetas a Anki Studio (\"$deckName\")"
+                        else "Agregá notas o marcadores primero para crear tarjetas",
+                      )
+                    }
+                  },
+                )
               }
             }
           }

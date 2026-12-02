@@ -2,6 +2,24 @@
 
 Todos los cambios relevantes de **LumenPDF (Android + Windows PC)** se documentan en este archivo.
 
+## [v2.5.0] — 2026-12-02
+
+### Nuevo Módulo: Anki Studio Interactivo (Windows PC + Android)
+- **Importación streaming de `.apkg` y `.colpkg` sin límite de tamaño:**
+  - Soporta tanto el formato clásico de Anki (`collection.anki2` / `collection.anki21` + `media` JSON) como el formato moderno de **Anki 23.10+** (`collection.anki21b` comprimido con **Zstandard / zstd** + manifiesto Protobuf `MediaEntries` + blobs multimedia zstd).
+  - **Cero cuelgues / cero OOM:** extrae los paquetes en streaming directamente a disco (`yauzl` ZIP/ZIP64 + `node:sqlite` en Electron 35 para PC; `ZipInputStream` + `zstd-jni` + SQLite nativo de Android en lotes de 500 tarjetas), manejando mazos gigantes de varios GB (como mazos de medicina con miles de imágenes y audios) con barra de progreso en tiempo real.
+  - Asociación de archivos `.apkg` y `.colpkg` tanto en el instalador de Windows como en el sistema de Android (tocar un mazo descargado lo abre e importa directo en LumenPDF).
+- **Experiencia de estudio moderna e interactiva (mucho mejor que la app base de Anki):**
+  - **Diseño limpio estilo Lumen** con 4 temas de estudio (*Oscuro, Claro, Sepia, OLED*), animación 3D al revelar la tarjeta, barra de progreso de sesión, contador de racha de aciertos seguidos (`🔥 x5`) y pantalla de resumen al finalizar.
+  - **Render rico de tarjetas Anki:** HTML/CSS del mazo, **Cloze deletions interactivos** (tocá un hueco para espiarlo antes de voltear), **escribir respuesta (`{{type:...}}`)** con diff visual letra por letra, pistas desplegables (`{{hint:...}}`), furigana japonés, **imágenes con zoom a pantalla completa**, **reproductor de audio integrado (`[sound:...]`)** con velocidad (`0.75x / 1x / 1.25x / 1.5x`) y **fórmulas matemáticas offline** (KaTeX completo en PC + formateador matemático offline en Android).
+  - **4 modos de estudio:** **Repaso SRS** (algoritmo de repetición espaciada real con vista previa de intervalos y **Deshacer**), **Modo Quiz (4 opciones automáticas)**, **Repaso libre (Cram)** sin alterar el calendario y **Marcadas / Difíciles**.
+  - **Pizarra táctil (Scratchpad) integrada:** dibujá fórmulas, kanjis o esquemas encima/junto a la tarjeta con el dedo, stylus o mouse antes de revelar la respuesta.
+  - **Gestos swipe en Android** (deslizar izquierda = Otra vez, derecha = Bien, arriba = Fácil) + **atajos de teclado rápidos en PC** (`Espacio`, `1–4`, `R` repetir audio, `Z` deshacer, `F` marcar, `S` pizarra).
+  - **Integración nativa con tus PDFs:** botón **PDF + Anki (pantalla dividida)** en PC para leer tu apunte y repasar tarjetas en paralelo, más botón **Enviar notas a Anki Studio** desde cualquier PDF (PC y Android).
+  - **Dashboard de estadísticas y Explorador paginado:** calendario heatmap de actividad, tasa de acierto, racha diaria y búsqueda instantánea paginada en SQLite sobre mazos de decenas de miles de tarjetas.
+
+---
+
 ## [v2.4.0] — 2026-11-30
 
 ### Sincronización Directa por Wi-Fi Local (LAN) + Handoff (PC ↔ Android)

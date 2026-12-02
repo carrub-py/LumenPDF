@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
   private val pendingOpenDocId = MutableStateFlow<String?>(null)
+  private val pendingAnkiImportUri = MutableStateFlow<Uri?>(null)
 
   /**
    * Optional handler registered while the PDF reader is active with volume-key page turning enabled.
@@ -34,13 +35,14 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
-    handleIncomingPdfIntent(intent)
+    handleIncomingIntent(intent)
 
     val app = application as LumenPdfApp
 
     setContent {
       val prefs by app.preferencesStore.state.collectAsStateWithLifecycle()
       val openDocId by pendingOpenDocId.collectAsStateWithLifecycle()
+      val pendingAnkiUri by pendingAnkiImportUri.collectAsStateWithLifecycle()
       val useDark = prefs.appDarkMode ?: isSystemInDarkTheme()
 
       LumenPDFTheme(darkTheme = useDark) {
@@ -51,6 +53,8 @@ class MainActivity : ComponentActivity() {
           LumenNavigation(
             pendingOpenDocId = openDocId,
             onConsumedPendingOpen = { pendingOpenDocId.value = null },
+            pendingAnkiImportUri = pendingAnkiUri,
+            onConsumedPendingAnki = { pendingAnkiImportUri.value = null },
           )
         }
       }
@@ -74,12 +78,22 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    handleIncomingPdfIntent(intent)
+    handleIncomingIntent(intent)
   }
 
-  private fun handleIncomingPdfIntent(intent: Intent?) {
+  private fun handleIncomingIntent(intent: Intent?) {
     if (intent?.action != Intent.ACTION_VIEW) return
     val uri: Uri = intent.data ?: return
+    val mime = intent.type.orEmpty().lowercase()
+    val pathHint = uri.toString().lowercase()
+    val isAnki = pathHint.endsWith(".apkg") ||
+      pathHint.endsWith(".colpkg") ||
+      mime.contains("apkg") ||
+      mime.contains("anki")
+    if (isAnki) {
+      pendingAnkiImportUri.value = uri
+      return
+    }
     val app = application as LumenPdfApp
     lifecycleScope.launch {
       app.repository.importPdfUri(uri = uri, forceLocalCopy = true)

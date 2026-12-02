@@ -1,6 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, screen, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
 import { execFile } from 'node:child_process';
 import {
   clearGoogleAuth,
@@ -30,14 +31,103 @@ import {
   setWatchedFolders,
   stopAllWatchedFolders,
 } from './watchedFolders';
+import { AnkiStore } from './ankiStore';
+import type {
+  AnkiAnswerResult,
+  AnkiBrowseFilter,
+  AnkiRating,
+  AnkiStudyMode,
+} from '../src/types/anki';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'lumen-anki',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 let mainWindow: BrowserWindow | null = null;
+let ankiStore: AnkiStore | null = null;
 const pendingLaunchFiles: string[] = [];
+const pendingAnkiFiles: string[] = [];
+
+function getAnkiStore(): AnkiStore {
+  if (!ankiStore) {
+    ankiStore = new AnkiStore(path.join(app.getPath('userData'), 'anki'));
+  }
+  return ankiStore;
+}
+
+function guessMediaMime(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  switch (ext) {
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.png':
+      return 'image/png';
+    case '.gif':
+      return 'image/gif';
+    case '.webp':
+      return 'image/webp';
+    case '.svg':
+      return 'image/svg+xml';
+    case '.bmp':
+      return 'image/bmp';
+    case '.avif':
+      return 'image/avif';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.ogg':
+    case '.oga':
+      return 'audio/ogg';
+    case '.wav':
+      return 'audio/wav';
+    case '.m4a':
+    case '.aac':
+      return 'audio/mp4';
+    case '.flac':
+      return 'audio/flac';
+    case '.opus':
+      return 'audio/opus';
+    case '.mp4':
+      return 'video/mp4';
+    case '.webm':
+      return 'video/webm';
+    case '.woff2':
+      return 'font/woff2';
+    case '.woff':
+      return 'font/woff';
+    case '.ttf':
+      return 'font/ttf';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    default:
+      return 'application/octet-stream';
+  }
+}
 
 function collectCliPdfArgs(argv: string[]): string[] {
   return argv
     .slice(1)
     .filter((arg) => !arg.startsWith('-') && arg.toLowerCase().endsWith('.pdf') && fs.existsSync(arg));
+}
+
+function collectCliAnkiArgs(argv: string[]): string[] {
+  return argv.slice(1).filter((arg) => {
+    const lower = arg.toLowerCase();
+    return (
+      !arg.startsWith('-') &&
+      (lower.endsWith('.apkg') || lower.endsWith('.colpkg')) &&
+      fs.existsSync(arg)
+    );
+  });
 }
 
 function getUserDataDirs() {
@@ -195,19 +285,76 @@ if (!gotLock) {
   app.quit();
 } else {
   pendingLaunchFiles.push(...collectCliPdfArgs(process.argv));
+  pendingAnkiFiles.push(...collectCliAnkiArgs(process.argv));
 
   app.on('second-instance', (_event, argv) => {
     const incoming = collectCliPdfArgs(argv);
+    const incomingAnki = collectCliAnkiArgs(argv);
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
       if (incoming.length > 0) {
         mainWindow.webContents.send('lumen:open-external-pdfs', incoming.map(fileInfoForPath));
       }
+      if (incomingAnki.length > 0) {
+        mainWindow.webContents.send('lumen:open-external-anki', incomingAnki);
+      }
     }
   });
 
   app.whenReady().then(() => {
+    // Stream local Anki deck media directly from disk (supports huge decks + audio Range seeking)
+    protocol.handle('lumen-anki', (request) => {
+      try {
+        const url = new URL(request.url);
+        const parts = url.pathname.replace(/^\/+/, '').split('/');
+        if (parts.length < 2) return new Response('Not Found', { status: 404 });
+        const importId = decodeURIComponent(parts[0]);
+        const filename = decodeURIComponent(parts.slice(1).join('/'));
+        const diskPath = getAnkiStore().resolveMediaFile(importId, filename);
+        if (!diskPath) return new Response('Media Not Found', { status: 404 });
+
+        const stat = fs.statSync(diskPath);
+        const total = stat.size;
+        const mime = guessMediaMime(filename);
+        const rangeHeader = request.headers.get('range');
+
+        if (rangeHeader) {
+          const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+          if (match) {
+            const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+            const end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+            if (start <= end && start < total) {
+              const stream = fs.createReadStream(diskPath, { start, end });
+              return new Response(Readable.toWeb(stream) as ReadableStream, {
+                status: 206,
+                headers: {
+                  'Content-Type': mime,
+                  'Content-Range': `bytes ${start}-${end}/${total}`,
+                  'Accept-Ranges': 'bytes',
+                  'Content-Length': String(end - start + 1),
+                  'Cache-Control': 'public, max-age=86400',
+                },
+              });
+            }
+          }
+        }
+
+        const stream = fs.createReadStream(diskPath);
+        return new Response(Readable.toWeb(stream) as ReadableStream, {
+          status: 200,
+          headers: {
+            'Content-Type': mime,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(total),
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
+      } catch {
+        return new Response('Media Error', { status: 500 });
+      }
+    });
+
     createWindow();
 
     // --- State Persistence ---
@@ -515,6 +662,97 @@ if (!gotLock) {
       }
     });
 
+    // --- Anki Studio (.apkg / .colpkg streaming import + disk-backed SQLite SRS) ---
+    ipcMain.handle('lumen:anki-pick-package', async () => {
+      const res = await dialog.showOpenDialog({
+        title: 'Importar mazo o colección Anki (.apkg / .colpkg)',
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: 'Paquetes Anki (*.apkg, *.colpkg)', extensions: ['apkg', 'colpkg'] },
+          { name: 'Todos los archivos', extensions: ['*'] },
+        ],
+      });
+      return res.canceled ? [] : res.filePaths;
+    });
+
+    ipcMain.handle('lumen:anki-pending-files', () => {
+      const out = [...pendingAnkiFiles];
+      pendingAnkiFiles.length = 0;
+      return out;
+    });
+
+    ipcMain.handle('lumen:anki-import-package', async (_event, filePath: string) => {
+      return getAnkiStore().importPackage(filePath, (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('lumen:anki-import-progress', progress);
+        }
+      });
+    });
+
+    ipcMain.handle('lumen:anki-list-decks', () => getAnkiStore().listDecks());
+
+    ipcMain.handle(
+      'lumen:anki-get-queue',
+      (_event, deckId: string, mode: AnkiStudyMode, limit?: number) =>
+        getAnkiStore().getStudyQueue(deckId, mode, limit),
+    );
+
+    ipcMain.handle(
+      'lumen:anki-get-quiz-choices',
+      (_event, deckId: string, cardId: string, correctLabel: string) =>
+        getAnkiStore().getQuizChoices(deckId, cardId, correctLabel),
+    );
+
+    ipcMain.handle(
+      'lumen:anki-answer-card',
+      (_event, cardId: string, rating: AnkiRating, studyMode: AnkiStudyMode, durationMs: number) =>
+        getAnkiStore().answerCard(cardId, rating, studyMode, durationMs),
+    );
+
+    ipcMain.handle(
+      'lumen:anki-undo-review',
+      (
+        _event,
+        cardId: string,
+        reviewId: number,
+        previousSnapshot: AnkiAnswerResult['previousSnapshot'],
+      ) => getAnkiStore().undoReview(cardId, reviewId, previousSnapshot),
+    );
+
+    ipcMain.handle('lumen:anki-toggle-flag', (_event, cardId: string) =>
+      getAnkiStore().toggleCardFlag(cardId),
+    );
+
+    ipcMain.handle('lumen:anki-toggle-suspend', (_event, cardId: string) =>
+      getAnkiStore().toggleCardSuspend(cardId),
+    );
+
+    ipcMain.handle('lumen:anki-delete-card', (_event, cardId: string) =>
+      getAnkiStore().deleteCard(cardId),
+    );
+
+    ipcMain.handle('lumen:anki-reset-deck', (_event, deckId: string) =>
+      getAnkiStore().resetDeckProgress(deckId),
+    );
+
+    ipcMain.handle('lumen:anki-delete-deck', (_event, deckId: string) =>
+      getAnkiStore().deleteDeck(deckId),
+    );
+
+    ipcMain.handle(
+      'lumen:anki-create-card',
+      (
+        _event,
+        input: { deckName: string; front: string; back: string; tags?: string[]; isCloze?: boolean },
+      ) => getAnkiStore().createManualCard(input),
+    );
+
+    ipcMain.handle('lumen:anki-browse-cards', (_event, filter: AnkiBrowseFilter) =>
+      getAnkiStore().browseCards(filter),
+    );
+
+    ipcMain.handle('lumen:anki-get-stats', () => getAnkiStore().getStudyStats());
+
     // Optional Windows laptop WMI hardware brightness (gracefully no-ops on desktop monitors)
     ipcMain.handle('lumen:set-hardware-brightness', async (_event, percent: number) => {
       const clamped = Math.max(5, Math.min(100, Math.round(percent)));
@@ -538,6 +776,8 @@ if (!gotLock) {
     stopWifiSyncServer();
     stopAllWatchedFolders();
     stopWatchingSyncFolder();
+    ankiStore?.close();
+    ankiStore = null;
     app.quit();
   });
 }
