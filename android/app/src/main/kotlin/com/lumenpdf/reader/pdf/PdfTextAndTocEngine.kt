@@ -32,6 +32,7 @@ class PdfTextAndTocEngine(
 ) : Closeable {
 
   private val mutex = Mutex()
+  private val docCloseLock = Any()
   private var pdDocument: PDDocument? = null
   private val pageTextCache = LinkedHashMap<Int, String>(24, 0.75f, true)
 
@@ -144,14 +145,18 @@ class PdfTextAndTocEngine(
     for (pageIdx in 0 until pageCount) {
       currentCoroutineContext().ensureActive()
       val text = mutex.withLock {
+        if (closed) return@withLock ""
         pageTextCache[pageIdx] ?: run {
-          val doc = pdDocument ?: return@withLock ""
-          runCatching {
-            stripper.startPage = pageIdx + 1
-            stripper.endPage = pageIdx + 1
-            stripper.getText(doc)
-          }.getOrDefault("").also { extracted ->
-            if (pageTextCache.size < 40) pageTextCache[pageIdx] = extracted
+          synchronized(docCloseLock) {
+            val doc = pdDocument ?: return@synchronized ""
+            if (closed) return@synchronized ""
+            runCatching {
+              stripper.startPage = pageIdx + 1
+              stripper.endPage = pageIdx + 1
+              stripper.getText(doc)
+            }.getOrDefault("")
+          }.also { extracted ->
+            if (extracted.isNotEmpty() && pageTextCache.size < 40) pageTextCache[pageIdx] = extracted
           }
         }
       }
@@ -191,9 +196,12 @@ class PdfTextAndTocEngine(
 
   override fun close() {
     closed = true
-    runCatching { pdDocument?.close() }
-    pdDocument = null
-    pageTextCache.clear()
+    synchronized(docCloseLock) {
+      val doc = pdDocument
+      pdDocument = null
+      runCatching { doc?.close() }
+    }
+    runCatching { pageTextCache.clear() }
   }
 
   companion object {

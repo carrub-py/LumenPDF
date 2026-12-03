@@ -492,6 +492,7 @@ export function buildRedmiPadCompatibleBackup(
     notes: state.notes.map((n) => ({ ...n })),
     bookmarks: state.bookmarks.map((b) => ({ ...b })),
     readingDays: { ...state.readingDays },
+    deletedIds: state.deletedIds ? { ...state.deletedIds } : {},
   };
 }
 

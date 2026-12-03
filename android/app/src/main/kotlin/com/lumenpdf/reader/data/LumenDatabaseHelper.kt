@@ -120,6 +120,15 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
       )
       """.trimIndent(),
     )
+
+    db.execSQL(
+      """
+      CREATE TABLE deleted_tombstones (
+        id TEXT PRIMARY KEY NOT NULL,
+        deleted_at INTEGER NOT NULL
+      )
+      """.trimIndent(),
+    )
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -140,6 +149,16 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
       runCatching {
         db.execSQL("ALTER TABLE sticky_notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'PIN'")
       }
+    }
+    if (oldVersion < 4) {
+      db.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS deleted_tombstones (
+          id TEXT PRIMARY KEY NOT NULL,
+          deleted_at INTEGER NOT NULL
+        )
+        """.trimIndent(),
+      )
     }
   }
 
@@ -176,7 +195,15 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
   }
 
   fun deleteCollection(collectionId: String) {
-    writableDatabase.delete("collections", "id = ?", arrayOf(collectionId))
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      recordTombstoneInternal(db, collectionId, System.currentTimeMillis())
+      db.delete("collections", "id = ?", arrayOf(collectionId))
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
   }
 
   // --- Documents ---
@@ -310,12 +337,14 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         "UPDATE documents SET total_read_seconds = total_read_seconds + ? WHERE id = ?",
         arrayOf<Any>(deltaSeconds, documentId),
       )
+      // Android 6.0–10 (SQLite < 3.24) safe upsert without ON CONFLICT DO UPDATE:
       db.execSQL(
-        """
-        INSERT INTO reading_days(day_key, seconds_read) VALUES(?, ?)
-        ON CONFLICT(day_key) DO UPDATE SET seconds_read = seconds_read + excluded.seconds_read
-        """.trimIndent(),
-        arrayOf<Any>(dayKey, deltaSeconds),
+        "INSERT OR IGNORE INTO reading_days(day_key, seconds_read) VALUES(?, 0)",
+        arrayOf<Any>(dayKey),
+      )
+      db.execSQL(
+        "UPDATE reading_days SET seconds_read = seconds_read + ? WHERE day_key = ?",
+        arrayOf<Any>(deltaSeconds, dayKey),
       )
       db.setTransactionSuccessful()
     } finally {
@@ -338,12 +367,28 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
   fun upsertReadingDay(dayKey: String, secondsRead: Long) {
     if (secondsRead <= 0L) return
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      db.execSQL(
+        "INSERT OR IGNORE INTO reading_days(day_key, seconds_read) VALUES(?, 0)",
+        arrayOf<Any>(dayKey),
+      )
+      db.execSQL(
+        "UPDATE reading_days SET seconds_read = MAX(seconds_read, ?) WHERE day_key = ?",
+        arrayOf<Any>(secondsRead, dayKey),
+      )
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  fun updateDocumentReadSecondsMax(documentId: String, remoteSeconds: Long) {
+    if (remoteSeconds <= 0L) return
     writableDatabase.execSQL(
-      """
-      INSERT INTO reading_days(day_key, seconds_read) VALUES(?, ?)
-      ON CONFLICT(day_key) DO UPDATE SET seconds_read = MAX(seconds_read, excluded.seconds_read)
-      """.trimIndent(),
-      arrayOf<Any>(dayKey, secondsRead),
+      "UPDATE documents SET total_read_seconds = MAX(total_read_seconds, ?) WHERE id = ?",
+      arrayOf<Any>(remoteSeconds, documentId),
     )
   }
 
@@ -475,15 +520,39 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
   }
 
   fun deleteStroke(strokeId: String) {
-    writableDatabase.delete("strokes", "id = ?", arrayOf(strokeId))
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      recordTombstoneInternal(db, strokeId, System.currentTimeMillis())
+      db.delete("strokes", "id = ?", arrayOf(strokeId))
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
   }
 
   fun deleteStrokesForPage(documentId: String, pageIndex: Int) {
-    writableDatabase.delete(
-      "strokes",
-      "document_id = ? AND page_index = ?",
-      arrayOf(documentId, pageIndex.toString()),
-    )
+    val db = writableDatabase
+    val now = System.currentTimeMillis()
+    db.beginTransaction()
+    try {
+      db.rawQuery(
+        "SELECT id FROM strokes WHERE document_id = ? AND page_index = ?",
+        arrayOf(documentId, pageIndex.toString()),
+      ).use { c ->
+        while (c.moveToNext()) {
+          recordTombstoneInternal(db, c.getString(0), now)
+        }
+      }
+      db.delete(
+        "strokes",
+        "document_id = ? AND page_index = ?",
+        arrayOf(documentId, pageIndex.toString()),
+      )
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
   }
 
   // --- Sticky Notes ---
@@ -566,7 +635,15 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
   }
 
   fun deleteNote(noteId: String) {
-    writableDatabase.delete("sticky_notes", "id = ?", arrayOf(noteId))
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      recordTombstoneInternal(db, noteId, System.currentTimeMillis())
+      db.delete("sticky_notes", "id = ?", arrayOf(noteId))
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
   }
 
   // --- Bookmarks ---
@@ -640,10 +717,73 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
   }
 
   fun deleteBookmark(documentId: String, pageIndex: Int) {
-    writableDatabase.delete(
-      "bookmarks",
-      "document_id = ? AND page_index = ?",
-      arrayOf(documentId, pageIndex.toString()),
+    val db = writableDatabase
+    val now = System.currentTimeMillis()
+    db.beginTransaction()
+    try {
+      db.rawQuery(
+        "SELECT id FROM bookmarks WHERE document_id = ? AND page_index = ?",
+        arrayOf(documentId, pageIndex.toString()),
+      ).use { c ->
+        while (c.moveToNext()) {
+          recordTombstoneInternal(db, c.getString(0), now)
+        }
+      }
+      db.delete(
+        "bookmarks",
+        "document_id = ? AND page_index = ?",
+        arrayOf(documentId, pageIndex.toString()),
+      )
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  // --- Tombstones (prevents resurrection of deleted items during Cloud / Wi-Fi sync) ---
+
+  private fun recordTombstoneInternal(db: SQLiteDatabase, id: String, deletedAt: Long) {
+    if (id.isBlank()) return
+    db.execSQL(
+      "INSERT OR IGNORE INTO deleted_tombstones(id, deleted_at) VALUES(?, 0)",
+      arrayOf<Any>(id),
+    )
+    db.execSQL(
+      "UPDATE deleted_tombstones SET deleted_at = MAX(deleted_at, ?) WHERE id = ?",
+      arrayOf<Any>(deletedAt, id),
+    )
+  }
+
+  fun getAllTombstones(): Map<String, Long> {
+    val map = linkedMapOf<String, Long>()
+    readableDatabase.rawQuery(
+      "SELECT id, deleted_at FROM deleted_tombstones ORDER BY deleted_at DESC LIMIT 8000",
+      null,
+    ).use { c ->
+      while (c.moveToNext()) {
+        map[c.getString(0)] = c.getLong(1)
+      }
+    }
+    return map
+  }
+
+  fun applyTombstonesInCurrentTransaction(tombstones: Map<String, Long>) {
+    if (tombstones.isEmpty()) return
+    val db = writableDatabase
+    for ((id, deletedAt) in tombstones) {
+      if (id.isBlank() || deletedAt <= 0L) continue
+      recordTombstoneInternal(db, id, deletedAt)
+      val tsStr = deletedAt.toString()
+      db.delete("collections", "id = ? AND created_at <= ?", arrayOf(id, tsStr))
+      db.delete("strokes", "id = ? AND created_at <= ?", arrayOf(id, tsStr))
+      db.delete("sticky_notes", "id = ? AND updated_at <= ?", arrayOf(id, tsStr))
+      db.delete("bookmarks", "id = ? AND created_at <= ?", arrayOf(id, tsStr))
+    }
+    // Prune tombstones older than 90 days if count grows large
+    val cutoff = System.currentTimeMillis() - 90L * 24L * 60L * 60L * 1000L
+    db.execSQL(
+      "DELETE FROM deleted_tombstones WHERE deleted_at < ? AND (SELECT COUNT(*) FROM deleted_tombstones) > 4000",
+      arrayOf<Any>(cutoff),
     )
   }
 
@@ -668,6 +808,6 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     private const val DB_NAME = "lumen_pdf.db"
-    private const val DB_VERSION = 3
+    private const val DB_VERSION = 4
   }
 }

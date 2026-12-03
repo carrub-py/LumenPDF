@@ -1,5 +1,6 @@
 package com.lumenpdf.reader.anki
 
+import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.math.max
 
@@ -42,7 +43,7 @@ object AnkiTemplateEngine {
   const val MEDIA_HOST = "lumen-anki.local"
 
   private val SOUND_REGEX = Regex("""\[sound:([^\]]+)]""", RegexOption.IGNORE_CASE)
-  private val CLOZE_REGEX = Regex("""\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}""", RegexOption.IGNORE_CASE)
+  private val CLOZE_OPEN_REGEX = Regex("""\{\{c(\d+)::""", RegexOption.IGNORE_CASE)
   private val CONDITIONAL_REGEX = Regex("""\{\{([#^])([^{}#/^]+?)\}\}([\s\S]*?)\{\{/\2\}\}""")
   private val PLACEHOLDER_REGEX = Regex("""\{\{([^{}]+)\}\}""")
   private val FURIGANA_REGEX = Regex("""([^\s<>\[\]]+)\[([^\]]+)]""")
@@ -50,14 +51,116 @@ object AnkiTemplateEngine {
   private val CSS_URL_REGEX = Regex("""url\(\s*(['"]?)([^)'"]+)\1\s*\)""", RegexOption.IGNORE_CASE)
   private val HR_ANSWER_REGEX = Regex("""<hr[^>]*id=["']?answer["']?[^>]*>""", RegexOption.IGNORE_CASE)
 
+  private fun decodePercentOnceSafe(raw: String): String {
+    if (!raw.contains('%')) return raw
+    // Preserve '+' literally while decoding valid %XX sequences
+    return runCatching {
+      URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
+    }.getOrDefault(raw)
+  }
+
+  private fun normalizeMediaFilename(raw: String): String {
+    val unescaped = raw
+      .replace("&amp;", "&", ignoreCase = true)
+      .replace("&quot;", "\"", ignoreCase = true)
+      .replace("&#39;", "'", ignoreCase = true)
+      .trim()
+      .trimStart('/')
+    return decodePercentOnceSafe(unescaped)
+  }
+
   fun buildMediaUrl(importId: String, filename: String): String {
-    val encImp = URLEncoder.encode(importId, "UTF-8").replace("+", "%20")
-    val encFile = URLEncoder.encode(filename.trim().trimStart('/'), "UTF-8").replace("+", "%20")
+    val encImp = URLEncoder.encode(importId.trim(), "UTF-8").replace("+", "%20")
+    val cleanFile = normalizeMediaFilename(filename)
+    val encFile = cleanFile
+      .split('/')
+      .filter { it.isNotEmpty() }
+      .joinToString("/") { seg ->
+        URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+      }
     return "https://$MEDIA_HOST/media/$encImp/$encFile"
   }
 
+  private data class ClozeSpan(
+    val start: Int,
+    val endExclusive: Int,
+    val num: Int,
+    val answer: String,
+    val hint: String,
+  )
+
+  /**
+   * Balanced-brace scanner for `{{cN::answer::hint}}` so nested braces inside LaTeX/MathJax
+   * (e.g. `{{c1::\frac{1}{\sqrt{2}}}}`) never truncate prematurely!
+   */
+  private fun scanClozeSpans(raw: String): List<ClozeSpan> {
+    val spans = mutableListOf<ClozeSpan>()
+    var searchIdx = 0
+    while (searchIdx < raw.length) {
+      val m = CLOZE_OPEN_REGEX.find(raw, searchIdx) ?: break
+      val num = m.groupValues[1].toIntOrNull() ?: 0
+      val bodyStart = m.range.last + 1
+      var i = bodyStart
+      var braceDepth = 0
+      var splitColonsAt = -1
+      var closeAt = -1
+      while (i < raw.length) {
+        val ch = raw[i]
+        if (ch == '{') {
+          braceDepth++
+          i++
+        } else if (ch == '}') {
+          if (braceDepth == 0 && i + 1 < raw.length && raw[i + 1] == '}') {
+            closeAt = i
+            break
+          }
+          if (braceDepth > 0) braceDepth--
+          i++
+        } else if (ch == ':' && braceDepth == 0 && splitColonsAt < 0 && i + 1 < raw.length && raw[i + 1] == ':') {
+          splitColonsAt = i
+          i += 2
+        } else {
+          i++
+        }
+      }
+      if (closeAt >= 0) {
+        val ans = if (splitColonsAt >= 0) raw.substring(bodyStart, splitColonsAt) else raw.substring(bodyStart, closeAt)
+        val hint = if (splitColonsAt >= 0) raw.substring(splitColonsAt + 2, closeAt) else ""
+        spans.add(ClozeSpan(m.range.first, closeAt + 2, num, ans, hint))
+        searchIdx = closeAt + 2
+      } else {
+        searchIdx = bodyStart
+      }
+    }
+    return spans
+  }
+
+  fun extractClozeNumbers(raw: String): List<Int> {
+    return scanClozeSpans(raw).map { it.num }.filter { it > 0 }.distinct().sorted()
+  }
+
+  fun extractClozeTargetText(raw: String, targetNum: Int): String {
+    val matches = scanClozeSpans(raw).filter { it.num == targetNum }.map { stripHtmlToText(it.answer) }.filter { it.isNotEmpty() }
+    return matches.joinToString(" · ")
+  }
+
+  private fun unwrapAllClozeToAnswer(raw: String): String {
+    val spans = scanClozeSpans(raw)
+    if (spans.isEmpty()) return raw
+    val sb = StringBuilder(raw.length)
+    var cursor = 0
+    for (sp in spans) {
+      sb.append(raw, cursor, sp.start)
+      sb.append(sp.answer)
+      cursor = sp.endExclusive
+    }
+    sb.append(raw, cursor, raw.length)
+    return sb.toString()
+  }
+
   fun stripHtmlToText(html: String): String {
-    return html
+    val unwrapped = unwrapAllClozeToAnswer(html)
+    return unwrapped
       .replace(SOUND_REGEX, "")
       .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
       .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
@@ -70,7 +173,6 @@ object AnkiTemplateEngine {
       .replace("&gt;", ">", ignoreCase = true)
       .replace("&quot;", "\"", ignoreCase = true)
       .replace("&#39;", "'", ignoreCase = true)
-      .replace(CLOZE_REGEX) { it.groupValues[2] }
       .replace(Regex("""\s+"""), " ")
       .trim()
   }
@@ -95,6 +197,17 @@ object AnkiTemplateEngine {
     return FURIGANA_REGEX.replace(html) { m ->
       val base = m.groupValues[1]
       val reading = m.groupValues[2]
+      val lowerReading = reading.trim().lowercase()
+      if (lowerReading.startsWith("sound:") ||
+        lowerReading == "latex" ||
+        lowerReading == "/latex" ||
+        lowerReading == "$" ||
+        lowerReading == "/$" ||
+        lowerReading == "$$" ||
+        lowerReading == "/$$"
+      ) {
+        return@replace m.value
+      }
       when (mode) {
         "kana" -> reading
         "kanji" -> base
@@ -111,26 +224,37 @@ object AnkiTemplateEngine {
   ): Pair<String, List<String>> {
     val targetNum = targetOrd + 1
     val matched = mutableListOf<String>()
-    val replaced = CLOZE_REGEX.replace(rawHtml) { m ->
-      val num = m.groupValues[1].toIntOrNull() ?: 0
-      val ans = m.groupValues[2]
-      val hint = m.groupValues[3]
-      if (num == targetNum) {
-        val plainAns = stripHtmlToText(ans)
+    val spans = scanClozeSpans(rawHtml)
+    if (spans.isEmpty()) {
+      return (if (clozeOnly && isFront) "" else rawHtml) to matched
+    }
+    val sb = StringBuilder(rawHtml.length + 64)
+    var cursor = 0
+    for (sp in spans) {
+      if (!clozeOnly) {
+        sb.append(rawHtml, cursor, sp.start)
+      }
+      if (sp.num == targetNum) {
+        val plainAns = stripHtmlToText(sp.answer)
         matched.add(plainAns)
         if (isFront) {
-          val displayHint = hint.trim().ifEmpty { "..." }
+          val displayHint = sp.hint.trim().ifEmpty { "..." }
           val encAns = escapeHtml(plainAns)
-          """<span class="lumen-cloze lumen-cloze-hidden" data-cloze-answer="$encAns" onclick="lumenToggleCloze(this)">[$displayHint]</span>"""
+          val encHint = escapeHtml(displayHint)
+          sb.append("""<span class="lumen-cloze lumen-cloze-hidden" data-cloze-answer="$encAns">[$encHint]</span>""")
         } else {
-          """<span class="lumen-cloze lumen-cloze-revealed">$ans</span>"""
+          sb.append("""<span class="lumen-cloze lumen-cloze-revealed">${sp.answer}</span>""")
         }
-      } else {
-        if (clozeOnly) "" else ans
+      } else if (!clozeOnly) {
+        sb.append(sp.answer)
       }
+      cursor = sp.endExclusive
+    }
+    if (!clozeOnly) {
+      sb.append(rawHtml, cursor, rawHtml.length)
     }
     if (clozeOnly && isFront && matched.isEmpty()) return "" to matched
-    return replaced to matched
+    return sb.toString() to matched
   }
 
   private fun expandConditionals(
@@ -167,14 +291,17 @@ object AnkiTemplateEngine {
    */
   fun formatMathOffline(html: String): String {
     fun texToPrettyHtml(rawTex: String, block: Boolean): String {
+      // Strip real HTML tags BEFORE decoding &lt; / &gt; so inequalities like `a < b` survive intact!
       var s = rawTex
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
         .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("""<[^>]+>"""), "")
+        .replace(Regex("""</?[a-zA-Z][^>]*>"""), "")
+        .replace("&amp;", "&", ignoreCase = true)
+        .replace("&lt;", "<", ignoreCase = true)
+        .replace("&gt;", ">", ignoreCase = true)
         .trim()
       if (s.isEmpty()) return ""
+      // Escape literal < and > for safe HTML output before inserting formatting spans
+      s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
       val symbols = listOf(
         "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ", "\\Delta" to "Δ",
@@ -189,19 +316,18 @@ object AnkiTemplateEngine {
       for ((k, v) in symbols) {
         s = s.replace(k, v)
       }
-      // Fractions \frac{a}{b}
-      s = Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""").replace(s) { m ->
-        """<span class="lumen-frac"><span class="num">${m.groupValues[1]}</span><span class="den">${m.groupValues[2]}</span></span>"""
+      // Multi-pass inner-first expansion so nested constructs like \frac{1}{\sqrt{2}} resolve cleanly
+      repeat(3) {
+        s = Regex("""\\(?:text|mathrm|mathbf|mathit)\{([^{}]+)\}""").replace(s) { it.groupValues[1] }
+        s = Regex("""\\sqrt\{([^{}]+)\}""").replace(s) { m -> "√(${m.groupValues[1]})" }
+        s = Regex("""\^\{([^{}]+)\}""").replace(s) { "<sup>${it.groupValues[1]}</sup>" }
+        s = Regex("""_\{([^{}]+)\}""").replace(s) { "<sub>${it.groupValues[1]}</sub>" }
+        s = Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""").replace(s) { m ->
+          """<span class="lumen-frac"><span class="num">${m.groupValues[1]}</span><span class="den">${m.groupValues[2]}</span></span>"""
+        }
       }
-      // Square root \sqrt{x}
-      s = Regex("""\\sqrt\{([^{}]+)\}""").replace(s) { m -> "√(${m.groupValues[1]})" }
-      // Superscripts & subscripts
-      s = Regex("""\^\{([^{}]+)\}""").replace(s) { "<sup>${it.groupValues[1]}</sup>" }
       s = Regex("""\^([A-Za-z0-9+-])""").replace(s) { "<sup>${it.groupValues[1]}</sup>" }
-      s = Regex("""_\{([^{}]+)\}""").replace(s) { "<sub>${it.groupValues[1]}</sub>" }
       s = Regex("""_([A-Za-z0-9+-])""").replace(s) { "<sub>${it.groupValues[1]}</sub>" }
-      // Strip remaining \text{...} / \mathrm{...} wrappers
-      s = Regex("""\\(?:text|mathrm|mathbf|mathit)\{([^{}]+)\}""").replace(s) { it.groupValues[1] }
 
       return if (block) {
         """<div class="lumen-math-block">$s</div>"""
@@ -234,7 +360,7 @@ object AnkiTemplateEngine {
       }
       val escUrl = escapeHtml(url)
       val escName = escapeHtml(filename)
-      """<button type="button" class="lumen-audio-pill" onclick="lumenPlayAudio('$escUrl')">🔊 $escName</button>"""
+      """<button type="button" class="lumen-audio-pill" data-audio-url="$escUrl">🔊 $escName</button>"""
     }
 
     fun rewriteSrc(raw: String): String {
@@ -269,14 +395,19 @@ object AnkiTemplateEngine {
     return out
   }
 
-  private fun sanitizeHtml(html: String): String =
-    html
-      .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), "")
-      .replace(Regex("""<iframe[\s\S]*?</iframe>""", RegexOption.IGNORE_CASE), "")
+  private fun sanitizeHtml(html: String): String {
+    return html
+      .replace(Regex("""<(script|iframe|object|embed|applet|form|meta|link|base)\b[\s\S]*?</\1\s*>""", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("""</?(script|iframe|object|embed|applet|form|meta|link|base)\b[^>]*>""", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("""(?<=[\s"'/>])(on[a-z0-9_-]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("""\b(href|src|xlink:href|action)\s*=\s*(["']?)\s*(?:javascript|vbscript|file|data\s*:\s*text/html)\s*:[^"'\s>]*\2""", RegexOption.IGNORE_CASE), """$1="#"""")
+  }
 
   fun scopeCss(rawCss: String, importId: String): String {
     if (rawCss.isBlank()) return ""
-    var css = rawCss.replace(Regex("""@import[^;]+;""", RegexOption.IGNORE_CASE), "")
+    var css = rawCss
+      .replace(Regex("""</style""", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("""@import[^;]+;""", RegexOption.IGNORE_CASE), "")
     css = CSS_URL_REGEX.replace(css) { m ->
       val q = m.groupValues[1]
       val v = m.groupValues[2].trim()
@@ -326,7 +457,7 @@ object AnkiTemplateEngine {
 
         if ("cloze" in mods || "cloze-only" in mods) {
           value = renderCloze(value, card.ord, isFront, "cloze-only" in mods).first
-        } else if (card.isCloze && CLOZE_REGEX.containsMatchIn(value)) {
+        } else if (card.isCloze && CLOZE_OPEN_REGEX.containsMatchIn(value)) {
           value = renderCloze(value, card.ord, isFront, false).first
         }
 
@@ -445,11 +576,14 @@ object AnkiTemplateEngine {
           .lumen-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 3px; font-size: 0.85em; }
           .lumen-frac .num { border-bottom: 1px solid currentColor; padding: 0 3px; }
           .lumen-frac .den { padding: 0 3px; }
+          #io-wrapper { position: relative; display: inline-block; max-width: 100%; }
+          #io-wrapper img, #io-overlay img { margin: 0 !important; border-radius: 0 !important; }
+          #io-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
           $deckCss
         </style>
         <script>
           function lumenPlayAudio(url) {
-            if (window.LumenAnkiBridge && window.LumenAnkiBridge.playAudio) {
+            if (url && window.LumenAnkiBridge && window.LumenAnkiBridge.playAudio) {
               window.LumenAnkiBridge.playAudio(url);
             }
           }
@@ -467,7 +601,25 @@ object AnkiTemplateEngine {
           }
           document.addEventListener('click', function(ev) {
             var t = ev.target;
-            if (t && t.tagName === 'IMG' && t.src && window.LumenAnkiBridge && window.LumenAnkiBridge.zoomImage) {
+            if (!t || !t.closest) return;
+            var audioBtn = t.closest('.lumen-audio-pill');
+            if (audioBtn) {
+              ev.preventDefault();
+              lumenPlayAudio(audioBtn.getAttribute('data-audio-url') || '');
+              return;
+            }
+            var clozeEl = t.closest('.lumen-cloze-hidden');
+            if (clozeEl) {
+              ev.preventDefault();
+              lumenToggleCloze(clozeEl);
+              return;
+            }
+            var linkEl = t.closest('a[href]');
+            if (linkEl) {
+              ev.preventDefault();
+              return;
+            }
+            if (t.tagName === 'IMG' && t.src && window.LumenAnkiBridge && window.LumenAnkiBridge.zoomImage) {
               window.LumenAnkiBridge.zoomImage(t.src);
             }
           });

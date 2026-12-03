@@ -19,7 +19,9 @@ import com.lumenpdf.reader.model.StickyNote
 import com.lumenpdf.reader.pdf.AnnotationGeometry
 import com.lumenpdf.reader.pdf.SamplePdfGenerator
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -416,6 +418,7 @@ class LumenRepository(
         notes = db.getAllNotes(),
         bookmarks = db.getAllBookmarks(),
         readingDays = db.getAllReadingDays(),
+        deletedIds = db.getAllTombstones(),
       )
       val encoded = BackupSerializer.encode(payload)
       context.contentResolver.openOutputStream(destinationUri)?.use { out ->
@@ -465,30 +468,37 @@ class LumenRepository(
       // 1. Pull & merge remote changes if file already has content
       var mergedAnnotations = 0
       var mergedBookmarks = 0
+      var remotePayload: LumenBackupPayload? = null
       val existingRaw = runCatching {
         context.contentResolver.openInputStream(syncUri)?.use { input ->
           input.bufferedReader(Charsets.UTF_8).readText()
         }
       }.getOrNull()?.trim()
 
-      if (!existingRaw.isNullOrEmpty() && existingRaw.startsWith("{")) {
-        runCatching {
-          val remotePayload = BackupSerializer.decode(existingRaw)
-          val restored = BackupSerializer.restoreIntoDatabase(db, remotePayload)
-          mergedAnnotations = restored.annotationsRestored
-          mergedBookmarks = restored.bookmarksRestored
-        }
+      if (!existingRaw.isNullOrEmpty()) {
+        // Never swallow JSON decode failures on non-empty sync files — aborting protects cloud data!
+        val decoded = BackupSerializer.decode(existingRaw)
+        remotePayload = decoded
+        val restored = BackupSerializer.restoreIntoDatabase(db, decoded)
+        mergedAnnotations = restored.annotationsRestored
+        mergedBookmarks = restored.bookmarksRestored
       }
 
-      // 2. Push freshly merged state back to Google Drive / SAF file
-      val mergedPayload = BackupSerializer.buildPayload(
+      // 2. Push freshly merged state back to Google Drive / SAF file, preserving unmatched remote docs
+      val localBuilt = BackupSerializer.buildPayload(
         collections = db.getAllCollections(),
         documents = db.getAllDocuments(),
         strokes = db.getAllStrokes(),
         notes = db.getAllNotes(),
         bookmarks = db.getAllBookmarks(),
         readingDays = db.getAllReadingDays(),
+        deletedIds = db.getAllTombstones(),
       )
+      val mergedPayload = if (remotePayload != null) {
+        BackupSerializer.preserveUnmatchedRemoteData(localBuilt, remotePayload)
+      } else {
+        localBuilt
+      }
       val encoded = BackupSerializer.encode(mergedPayload)
 
       val wroteBack = runCatching {
@@ -527,6 +537,7 @@ class LumenRepository(
       notes = db.getAllNotes(),
       bookmarks = db.getAllBookmarks(),
       readingDays = db.getAllReadingDays(),
+      deletedIds = db.getAllTombstones(),
     )
     BackupSerializer.encode(payload)
   }
@@ -593,15 +604,49 @@ class LumenRepository(
     }
   }
 
-  suspend fun readDocumentPdfBytes(document: PdfDocumentRecord): ByteArray? = withContext(Dispatchers.IO) {
-    runCatching {
+  fun openDocumentInputStreamBlocking(document: PdfDocumentRecord): InputStream? {
+    return runCatching {
       document.localCopyPath?.let { path ->
         val f = File(path)
-        if (f.exists() && f.canRead()) return@runCatching f.readBytes()
+        if (f.exists() && f.canRead()) return@runCatching FileInputStream(f)
       }
       val uri = Uri.parse(document.sourceUri)
-      context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+      context.contentResolver.openInputStream(uri)
     }.getOrNull()
+  }
+
+  fun getDocumentExactLengthBlocking(document: PdfDocumentRecord): Long {
+    document.localCopyPath?.let { path ->
+      val f = File(path)
+      if (f.exists() && f.length() > 0L) return f.length()
+    }
+    return runCatching {
+      val uri = Uri.parse(document.sourceUri)
+      context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+        afd.length.takeIf { it > 0L }
+      }
+    }.getOrNull() ?: 0L
+  }
+
+  suspend fun uploadDocumentToWifiPeer(
+    host: String,
+    port: Int,
+    pin: String,
+    document: PdfDocumentRecord,
+    openOnPc: Boolean = false,
+    pageIndex: Int = 0,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    val length = getDocumentExactLengthBlocking(document)
+    WifiSyncClient.uploadPdfStream(
+      host = host,
+      port = port,
+      pin = pin,
+      title = document.title,
+      knownLength = length,
+      openStream = { openDocumentInputStreamBlocking(document) },
+      openOnPc = openOnPc,
+      pageIndex = pageIndex,
+    )
   }
 
   suspend fun getFolderDisplayName(treeUri: Uri): String = withContext(Dispatchers.IO) {

@@ -246,6 +246,24 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
+  // Harden renderer navigation & popup creation against untrusted HTML links
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const isAllowed = devUrl ? url.startsWith(devUrl) : url.startsWith('file://');
+    if (!isAllowed) {
+      event.preventDefault();
+      if (url.startsWith('https://')) {
+        shell.openExternal(url);
+      }
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -309,8 +327,15 @@ if (!gotLock) {
         const url = new URL(request.url);
         const parts = url.pathname.replace(/^\/+/, '').split('/');
         if (parts.length < 2) return new Response('Not Found', { status: 404 });
-        const importId = decodeURIComponent(parts[0]);
-        const filename = decodeURIComponent(parts.slice(1).join('/'));
+        const safeDecode = (s: string) => {
+          try {
+            return decodeURIComponent(s);
+          } catch {
+            return s;
+          }
+        };
+        const importId = safeDecode(parts[0]);
+        const filename = parts.slice(1).map(safeDecode).join('/');
         const diskPath = getAnkiStore().resolveMediaFile(importId, filename);
         if (!diskPath) return new Response('Media Not Found', { status: 404 });
 
@@ -333,6 +358,7 @@ if (!gotLock) {
                   'Content-Range': `bytes ${start}-${end}/${total}`,
                   'Accept-Ranges': 'bytes',
                   'Content-Length': String(end - start + 1),
+                  'Access-Control-Allow-Origin': '*',
                   'Cache-Control': 'public, max-age=86400',
                 },
               });
@@ -347,6 +373,7 @@ if (!gotLock) {
             'Content-Type': mime,
             'Accept-Ranges': 'bytes',
             'Content-Length': String(total),
+            'Access-Control-Allow-Origin': '*',
             'Cache-Control': 'public, max-age=86400',
           },
         });
@@ -370,9 +397,14 @@ if (!gotLock) {
 
     ipcMain.handle('lumen:save-state', (_event, state) => {
       const { dbPath } = getUserDataDirs();
-      const tmp = `${dbPath}.tmp`;
+      const tmp = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(state), 'utf-8');
-      fs.renameSync(tmp, dbPath);
+      try {
+        fs.renameSync(tmp, dbPath);
+      } catch {
+        fs.copyFileSync(tmp, dbPath);
+        fs.rmSync(tmp, { force: true });
+      }
       return true;
     });
 
@@ -778,6 +810,11 @@ if (!gotLock) {
     stopWatchingSyncFolder();
     ankiStore?.close();
     ankiStore = null;
+    try {
+      fs.rmSync(path.join(app.getPath('temp'), 'lumenpdf-print'), { recursive: true, force: true });
+    } catch {
+      // ignore print cache cleanup errors
+    }
     app.quit();
   });
 }

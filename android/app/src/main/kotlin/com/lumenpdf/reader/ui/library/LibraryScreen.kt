@@ -2139,7 +2139,8 @@ private fun PdfThumbnailImage(
   file: File,
   modifier: Modifier = Modifier,
 ) {
-  val bitmap: Bitmap? by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath) {
+  val lastModified = remember(file.absolutePath) { if (file.exists()) file.lastModified() else 0L }
+  val bitmap: Bitmap? by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath, key2 = lastModified) {
     value = withContext(Dispatchers.IO) {
       if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
       else null

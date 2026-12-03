@@ -2,6 +2,30 @@
 
 Todos los cambios relevantes de **LumenPDF (Android + Windows PC)** se documentan en este archivo.
 
+## [v2.5.1] — 2026-12-02
+
+### Auditoría Integral de Rendimiento, Seguridad, Memoria y Empaquetado (PC + Android)
+- **Empaquetado Windows PC ~80% más liviano e ícono nativo:**
+  - Se excluyó `node_modules` duplicado dentro de `app.asar` (ya incluido en los bundles de Vite/esbuild), reduciendo drásticamente el peso del instalador `.exe` y del `.zip` portable, y se restauró el embebido del ícono `icon.ico` y metadatos del ejecutable `LumenPDF.exe`.
+- **Streaming real sin OOM para archivos gigantes (Anki, Wi-Fi y Google Drive):**
+  - **PC (`desktop/`):** descompresión **Zstandard (`fzstd.Decompress`) 100% en streaming por bloques** para `collection.anki21b` y multimedia de Anki 23.10+, transferencia HTTP en streaming directo a disco en Wi-Fi Sync (`POST/GET /api/pdf`) y descargas/subidas resumibles en streaming para Google Drive.
+  - **Android (`android/`):** reemplazo de `ZstdInputStream` con finalizador por `ZstdInputStreamNoFinalizer` + `RecyclingBufferPool` sobre stream protegido (elimina el error `Stream closed` del `FinalizerDaemon` y fugas nativas en mazos con miles de archivos), y subida Wi-Fi directa en streaming (`uploadPdfStream`) sin cargar PDFs enteros en la memoria heap.
+  - **Paginación SQLite `O(N)` por clave (`WHERE c.id > ?`)** al indexar mazos de decenas de miles de tarjetas en PC y Android.
+- **Sincronización sin "resurrección" de borrados (Tombstones) y protección multi-dispositivo:**
+  - Las marcas, notas adhesivas, marcadores y colecciones eliminadas ahora registran `deletedIds` (*tombstones*), evitando que vuelvan a aparecer al sincronizar por Wi-Fi o Google Drive entre PC y Android.
+  - Android ahora preserva intactos en `lumen_sync.json` los documentos y anotaciones de otros dispositivos que aún no hayan sido descargados localmente.
+- **Seguridad y fidelidad en Anki Studio (PC + Android):**
+  - Sanitizador HTML endurecido contra XSS (`<script>`, `<iframe>`, `<object>`, atributos `on*`, `javascript:` y cierres `</style>`), aislamiento CSS con `@scope` en PC y bloqueo de navegación externa en el `WebView` de Android.
+  - Parser de huecos **Cloze con llaves balanceadas** (soporta LaTeX anidado como `{{c1::\frac{1}{\sqrt{2}}}}`), preservación de desigualdades `<` y `>` en fórmulas KaTeX/matemáticas, generación automática de múltiples tarjetas `c1..cN` al crear notas manuales, reproducción secuencial de múltiples audios `[sound:...]` y soporte de nombres multimedia con `+`, `%` y espacios.
+- **Lector PDF, Memoria y Compatibilidad Android 6.0–16:**
+  - **Virtualización real de páginas PDF en PC:** libera la memoria GPU/RAM de los `<canvas>` fuera de pantalla en libros de cientos de páginas y divide el foco de atajos en pantalla dividida `PDF + Anki`.
+  - **Compatibilidad SQLite en Android 6.0–10 (`API 23–29`):** reemplazo de `ON CONFLICT DO UPDATE` por transacciones `INSERT OR IGNORE` + `UPDATE` compatibles con SQLite 3.9+.
+  - **Gestión de memoria en Navigation 3 y WebView (Android):** incorporación de `rememberViewModelStoreNavEntryDecorator()` y `onRelease { webView.destroy() }` para liberar `PdfRenderer`, cachés de bitmaps y motores al cerrar pantallas.
+  - **Exportación PDF selectiva con PDFBox y PDFs con contraseña en Android:** las páginas sin marcas conservan su peso y texto vectorial original al 100% (cero OOM en libros largos), y los PDFs desbloqueados con contraseña ahora habilitan Índice (TOC), búsqueda de texto, voz TTS y exportación anotada.
+  - **Apertura directa de `.apkg` / `.colpkg` desde Descargas/Telegram/WhatsApp:** detección por `OpenableColumns.DISPLAY_NAME` y bytes mágicos (`PK\x03\x04`) en URIs `content://` opacos, más protección anti fuerza bruta de PIN en Wi-Fi Sync.
+
+---
+
 ## [v2.5.0] — 2026-12-02
 
 ### Nuevo Módulo: Anki Studio Interactivo (Windows PC + Android)

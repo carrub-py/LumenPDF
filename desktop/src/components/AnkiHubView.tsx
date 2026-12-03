@@ -24,6 +24,7 @@ import { AnkiBrowserModal } from './AnkiBrowserModal';
 
 interface AnkiHubViewProps {
   compact?: boolean;
+  shortcutsEnabled?: boolean;
   externalImportPaths?: string[];
   onExternalImportsConsumed?: () => void;
   onNotify: (msg: string) => void;
@@ -32,6 +33,7 @@ interface AnkiHubViewProps {
 
 export const AnkiHubView: React.FC<AnkiHubViewProps> = ({
   compact = false,
+  shortcutsEnabled = true,
   externalImportPaths,
   onExternalImportsConsumed,
   onNotify,
@@ -62,7 +64,7 @@ export const AnkiHubView: React.FC<AnkiHubViewProps> = ({
     ]);
     setDecks(d);
     setStats(s);
-    onDueCountChanged?.(s.dueToday + d.reduce((sum, item) => sum + Math.min(item.newCount, 20), 0));
+    onDueCountChanged?.(s.dueToday);
   }, [onDueCountChanged]);
 
   useEffect(() => {
@@ -168,6 +170,7 @@ export const AnkiHubView: React.FC<AnkiHubViewProps> = ({
         deck={activeStudy.deck}
         initialMode={activeStudy.mode}
         compact={compact}
+        shortcutsEnabled={shortcutsEnabled}
         onExit={() => {
           setActiveStudy(null);
           refreshData();

@@ -158,6 +158,7 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
   fun listDecks(nowMs: Long = System.currentTimeMillis()): List<AnkiDeckSummary> {
     val db = readableDatabase
+    val learnCutoff = (nowMs + 15 * AnkiScheduler.MINUTE_MS).toString()
     val sql = """
       SELECT
         d.id,
@@ -170,7 +171,7 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
         i.media_count,
         COUNT(c.id) AS total_cards,
         SUM(CASE WHEN c.suspended = 0 AND c.state = 'NEW' THEN 1 ELSE 0 END) AS new_count,
-        SUM(CASE WHEN c.suspended = 0 AND c.state IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END) AS learning_count,
+        SUM(CASE WHEN c.suspended = 0 AND c.state IN ('LEARNING', 'RELEARNING') AND c.due_at <= ? THEN 1 ELSE 0 END) AS learning_count,
         SUM(CASE WHEN c.suspended = 0 AND c.state = 'REVIEW' AND c.due_at <= ? THEN 1 ELSE 0 END) AS review_due_count,
         SUM(CASE WHEN c.suspended = 0 AND c.state = 'REVIEW' AND c.interval_days >= 21 THEN 1 ELSE 0 END) AS mature_count,
         SUM(CASE WHEN c.flagged = 1 THEN 1 ELSE 0 END) AS flagged_count,
@@ -183,7 +184,7 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
     """.trimIndent()
 
     val out = mutableListOf<AnkiDeckSummary>()
-    db.rawQuery(sql, arrayOf(nowMs.toString())).use { cur ->
+    db.rawQuery(sql, arrayOf(learnCutoff, nowMs.toString())).use { cur ->
       while (cur.moveToNext()) {
         val name = cur.getString(2).orEmpty().ifEmpty { "Mazo" }
         val (shortName, parentName) = splitDeckPath(name)
@@ -447,12 +448,13 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
       SELECT id, answer_snippet FROM anki_cards
       WHERE deck_id IN ($placeholders)
         AND id != ?
+        AND (note_id = '' OR note_id != COALESCE((SELECT note_id FROM anki_cards WHERE id = ?), ''))
         AND suspended = 0
         AND length(trim(answer_snippet)) > 0
       ORDER BY RANDOM()
       LIMIT 24
     """.trimIndent()
-    readableDatabase.rawQuery(sql, (ids + cardId).toTypedArray()).use { cur ->
+    readableDatabase.rawQuery(sql, (ids + listOf(cardId, cardId)).toTypedArray()).use { cur ->
       while (cur.moveToNext() && choices.size < 4) {
         val snippet = cur.getString(1).orEmpty().trim().take(140)
         if (snippet.isNotEmpty() && seen.add(snippet.lowercase())) {
@@ -694,8 +696,8 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
       }
 
-      val finalImportId = importId!!
-      val finalDeckId = deckId!!
+      val finalImportId = importId
+      val finalDeckId = deckId
       val ntId = "nt_${finalImportId}_${if (clozeFlag) "cloze" else "basic"}"
       val hasNt = db.rawQuery("SELECT id FROM anki_notetypes WHERE id = ?", arrayOf(ntId)).use { it.moveToFirst() }
       if (!hasNt) {
@@ -724,7 +726,6 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
       }
 
-      cardId = "card_${now}_${UUID.randomUUID().toString().take(8)}"
       val fieldsObj = JSONObject().apply {
         if (clozeFlag) {
           put("Text", front)
@@ -734,37 +735,69 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
           put("Back", back)
         }
       }
-      val tagsText = tags.joinToString(" ").trim()
-      val searchText = "${AnkiTemplateEngine.stripHtmlToText(front)} ${AnkiTemplateEngine.stripHtmlToText(back)} $tagsText"
-        .take(1200)
-        .lowercase()
-      val snippet = AnkiTemplateEngine.stripHtmlToText(if (clozeFlag) front else back).take(180)
+      val fieldsJsonStr = fieldsObj.toString()
 
-      db.insert(
-        "anki_cards",
-        null,
-        ContentValues().apply {
-          put("id", cardId)
-          put("import_id", finalImportId)
-          put("deck_id", finalDeckId)
-          put("notetype_id", ntId)
-          put("note_id", "note_$now")
-          put("ord", 0)
-          put("fields_json", fieldsObj.toString())
-          put("tags_text", tagsText)
-          put("search_text", searchText)
-          put("answer_snippet", snippet)
-          put("state", "NEW")
-          put("due_at", 0L)
-          put("interval_days", 0.0)
-          put("ease_factor", 2.5)
-          put("reps", 0)
-          put("lapses", 0)
-          put("flagged", 0)
-          put("suspended", 0)
-          put("created_at", now)
-        },
-      )
+      // Deduplicate identical manual card in the same deck
+      val existingCardId = db.rawQuery(
+        "SELECT id FROM anki_cards WHERE deck_id = ? AND fields_json = ? LIMIT 1",
+        arrayOf(finalDeckId, fieldsJsonStr),
+      ).use { cur ->
+        if (cur.moveToFirst()) cur.getString(0) else null
+      }
+
+      if (existingCardId != null) {
+        cardId = existingCardId
+      } else {
+        val tagsText = tags.joinToString(" ").trim()
+        val searchText = "${AnkiTemplateEngine.stripHtmlToText(front)} ${AnkiTemplateEngine.stripHtmlToText(back)} $tagsText"
+          .take(1200)
+          .lowercase()
+        val noteId = "note_${now}_${UUID.randomUUID().toString().take(6)}"
+        val clozeOrds = if (clozeFlag) {
+          AnkiTemplateEngine.extractClozeNumbers(front).map { it - 1 }.ifEmpty { listOf(0) }
+        } else {
+          listOf(0)
+        }
+
+        var firstId: String? = null
+        for (ordIdx in clozeOrds) {
+          val cid = "card_${now}_${ordIdx}_${UUID.randomUUID().toString().take(8)}"
+          if (firstId == null) firstId = cid
+          val snippet = if (clozeFlag) {
+            AnkiTemplateEngine.extractClozeTargetText(front, ordIdx + 1)
+              .ifBlank { AnkiTemplateEngine.stripHtmlToText(front) }
+              .take(180)
+          } else {
+            AnkiTemplateEngine.stripHtmlToText(back).take(180)
+          }
+          db.insert(
+            "anki_cards",
+            null,
+            ContentValues().apply {
+              put("id", cid)
+              put("import_id", finalImportId)
+              put("deck_id", finalDeckId)
+              put("notetype_id", ntId)
+              put("note_id", noteId)
+              put("ord", ordIdx)
+              put("fields_json", fieldsJsonStr)
+              put("tags_text", tagsText)
+              put("search_text", searchText)
+              put("answer_snippet", snippet)
+              put("state", "NEW")
+              put("due_at", 0L)
+              put("interval_days", 0.0)
+              put("ease_factor", 2.5)
+              put("reps", 0)
+              put("lapses", 0)
+              put("flagged", 0)
+              put("suspended", 0)
+              put("created_at", now)
+            },
+          )
+        }
+        cardId = firstId!!
+      }
       db.setTransactionSuccessful()
     } finally {
       db.endTransaction()
@@ -841,18 +874,22 @@ class AnkiDatabaseHelper(context: Context) : SQLiteOpenHelper(
   }
 
   fun resolveMediaFile(importId: String, filename: String): File? {
+    val safeImp = importId.trim()
+    if (!Regex("""^[a-zA-Z0-9_-]+$""").matches(safeImp)) return null
     val clean = filename.trim().trimStart('/')
     if (clean.isEmpty() || clean.contains("..")) return null
     var diskFile: String? = null
     readableDatabase.rawQuery(
       "SELECT disk_file FROM anki_media WHERE import_id = ? AND filename_lower = ? LIMIT 1",
-      arrayOf(importId, clean.lowercase()),
+      arrayOf(safeImp, clean.lowercase()),
     ).use { cur ->
       if (cur.moveToFirst()) diskFile = cur.getString(0)
     }
     val rel = diskFile ?: return null
-    val f = File(File(mediaRootDir, importId), rel)
-    return if (f.exists()) f else null
+    val root = mediaRootDir.canonicalFile
+    val candidate = File(File(root, safeImp), rel).canonicalFile
+    if (!candidate.path.startsWith(root.path + File.separator)) return null
+    return if (candidate.isFile && candidate.exists()) candidate else null
   }
 
   fun getStudyStats(nowMs: Long = System.currentTimeMillis()): AnkiStudyStats {

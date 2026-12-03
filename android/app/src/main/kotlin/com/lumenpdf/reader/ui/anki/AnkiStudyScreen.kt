@@ -78,6 +78,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,22 +126,38 @@ fun AnkiStudyScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val haptic = LocalHapticFeedback.current
 
-  // Local MediaPlayer for `[sound:...]` audio files (with playback speed on API 23+)
+  // Local MediaPlayer for `[sound:...]` audio files (with sequential queue & playback speed on API 23+)
   val mediaPlayerHolder = remember { arrayOfNulls<MediaPlayer>(1) }
+  val currentPlaybackRate by rememberUpdatedState(uiState.playbackRate)
 
-  fun playAudioUrl(url: String) {
-    val pair = viewModel.repository.resolveMediaFromUrl(url) ?: return
+  fun releaseActivePlayer() {
+    val prev = mediaPlayerHolder[0] ?: return
+    mediaPlayerHolder[0] = null
+    runCatching { prev.setOnCompletionListener(null) }
+    runCatching { prev.stop() }
+    runCatching { prev.release() }
+  }
+
+  fun playAudioSequence(urls: List<String>, startIndex: Int = 0) {
+    if (startIndex !in urls.indices) return
+    val pair = viewModel.repository.resolveMediaFromUrl(urls[startIndex])
+    if (pair == null) {
+      playAudioSequence(urls, startIndex + 1)
+      return
+    }
     val file = pair.first
+    releaseActivePlayer()
     runCatching {
-      mediaPlayerHolder[0]?.apply {
-        stop()
-        release()
-      }
       val mp = MediaPlayer().apply {
         setDataSource(file.absolutePath)
+        setOnCompletionListener {
+          if (startIndex + 1 < urls.size) {
+            playAudioSequence(urls, startIndex + 1)
+          }
+        }
         prepare()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-          runCatching { playbackParams = PlaybackParams().setSpeed(uiState.playbackRate) }
+          runCatching { playbackParams = PlaybackParams().setSpeed(currentPlaybackRate) }
         }
         start()
       }
@@ -148,17 +165,17 @@ fun AnkiStudyScreen(
     }
   }
 
+  fun playAudioUrl(url: String) {
+    playAudioSequence(listOf(url), 0)
+  }
+
   DisposableEffect(Unit) {
     onDispose {
-      runCatching {
-        mediaPlayerHolder[0]?.stop()
-        mediaPlayerHolder[0]?.release()
-        mediaPlayerHolder[0] = null
-      }
+      releaseActivePlayer()
     }
   }
 
-  // Autoplay audio on card change or reveal
+  // Autoplay audio sequence on card change or reveal
   val currentCard = uiState.currentCard
   val rendered = uiState.rendered
   val activeAudios = remember(rendered, uiState.revealed) {
@@ -171,7 +188,7 @@ fun AnkiStudyScreen(
 
   LaunchedEffect(currentCard?.id, uiState.revealed, uiState.autoPlayAudio) {
     if (uiState.autoPlayAudio && activeAudios.isNotEmpty()) {
-      playAudioUrl(activeAudios.first().url)
+      playAudioSequence(activeAudios.map { it.url })
     }
   }
 
@@ -525,7 +542,7 @@ fun AnkiStudyScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
                     Button(
-                      onClick = { playAudioUrl(activeAudios.first().url) },
+                      onClick = { playAudioSequence(activeAudios.map { it.url }) },
                       contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                       modifier = Modifier.height(32.dp),
                     ) {
@@ -813,6 +830,9 @@ private fun AnkiRichWebView(
   modifier: Modifier = Modifier,
 ) {
   var lastLoadedHtml by remember { mutableStateOf("") }
+  val currentRepo by rememberUpdatedState(repository)
+  val currentPlayAudio by rememberUpdatedState(onPlayAudio)
+  val currentZoomImage by rememberUpdatedState(onZoomImage)
 
   AndroidView(
     modifier = modifier,
@@ -822,6 +842,7 @@ private fun AnkiRichWebView(
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = false
         settings.allowFileAccess = false
+        settings.allowContentAccess = false
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
 
@@ -829,27 +850,40 @@ private fun AnkiRichWebView(
           object {
             @JavascriptInterface
             fun playAudio(url: String) {
-              post { onPlayAudio(url) }
+              post { currentPlayAudio(url) }
             }
 
             @JavascriptInterface
             fun zoomImage(url: String) {
-              post { onZoomImage(url) }
+              post { currentZoomImage(url) }
             }
           },
           "LumenAnkiBridge",
         )
 
         webViewClient = object : WebViewClient() {
+          override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            // Never navigate away from the card viewport
+            return true
+          }
+
           override fun shouldInterceptRequest(
             view: WebView?,
             request: WebResourceRequest?,
           ): WebResourceResponse? {
             val uriStr = request?.url?.toString() ?: return null
-            val resolved = repository.resolveMediaFromUrl(uriStr) ?: return null
+            val resolved = currentRepo.resolveMediaFromUrl(uriStr) ?: return null
             val (file, mime) = resolved
+            val charset = if (mime.startsWith("text/") || mime.contains("svg") || mime.contains("xml")) "UTF-8" else null
             return runCatching {
-              WebResourceResponse(mime, "UTF-8", FileInputStream(file))
+              WebResourceResponse(
+                mime,
+                charset,
+                200,
+                "OK",
+                mapOf("Access-Control-Allow-Origin" to "*"),
+                FileInputStream(file),
+              )
             }.getOrNull()
           }
         }
@@ -865,6 +899,15 @@ private fun AnkiRichWebView(
           "UTF-8",
           null,
         )
+      }
+    },
+    onRelease = { webView ->
+      runCatching {
+        webView.stopLoading()
+        webView.removeJavascriptInterface("LumenAnkiBridge")
+        webView.webViewClient = WebViewClient()
+        webView.loadUrl("about:blank")
+        webView.destroy()
       }
     },
   )
@@ -972,6 +1015,27 @@ private fun AnkiTouchScratchpad(
   }
 }
 
+private data class ZoomMediaPayload(
+  val bitmap: android.graphics.Bitmap? = null,
+  val isSvg: Boolean = false,
+  val failed: Boolean = false,
+)
+
+private fun decodeDownsampledBitmap(path: String, maxDimPx: Int = 2048): android.graphics.Bitmap? {
+  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+  BitmapFactory.decodeFile(path, bounds)
+  if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+  var sample = 1
+  while (bounds.outWidth / sample > maxDimPx || bounds.outHeight / sample > maxDimPx) {
+    sample *= 2
+  }
+  val opts = BitmapFactory.Options().apply {
+    inSampleSize = sample
+    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+  }
+  return runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
+}
+
 @Composable
 private fun AnkiImageZoomDialog(
   imageUrl: String,
@@ -979,10 +1043,16 @@ private fun AnkiImageZoomDialog(
   onDismiss: () -> Unit,
 ) {
   var zoom by remember { mutableFloatStateOf(1f) }
-  val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, imageUrl) {
+  val payload by produceState<ZoomMediaPayload?>(initialValue = null, imageUrl) {
     value = withContext(Dispatchers.IO) {
-      val file = repository.resolveMediaFromUrl(imageUrl)?.first ?: return@withContext null
-      BitmapFactory.decodeFile(file.absolutePath)
+      val resolved = repository.resolveMediaFromUrl(imageUrl) ?: return@withContext ZoomMediaPayload(failed = true)
+      val (file, mime) = resolved
+      if (mime.contains("svg")) {
+        ZoomMediaPayload(isSvg = true)
+      } else {
+        val bmp = decodeDownsampledBitmap(file.absolutePath)
+        if (bmp != null) ZoomMediaPayload(bitmap = bmp) else ZoomMediaPayload(failed = true)
+      }
     }
   }
 
@@ -1015,21 +1085,44 @@ private fun AnkiImageZoomDialog(
           }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-          val bmp = bitmap
-          if (bmp != null) {
-            Image(
-              bitmap = bmp.asImageBitmap(),
-              contentDescription = "Zoom imagen Anki",
-              contentScale = ContentScale.Fit,
-              modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                  scaleX = zoom
-                  scaleY = zoom
-                },
-            )
-          } else {
-            CircularProgressIndicator()
+          val state = payload
+          when {
+            state == null -> CircularProgressIndicator()
+            state.bitmap != null -> {
+              Image(
+                bitmap = state.bitmap.asImageBitmap(),
+                contentDescription = "Zoom imagen Anki",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                  .fillMaxSize()
+                  .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                  },
+              )
+            }
+            state.isSvg -> {
+              val svgHtml = """<!doctype html><html><body style="margin:0;background:transparent;display:flex;align-items:center;justify-content:center;min-height:100vh;"><img src="$imageUrl" style="max-width:96%;height:auto;" /></body></html>"""
+              AnkiRichWebView(
+                html = svgHtml,
+                repository = repository,
+                onPlayAudio = {},
+                onZoomImage = {},
+                modifier = Modifier
+                  .fillMaxSize()
+                  .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                  },
+              )
+            }
+            else -> {
+              Text(
+                "No se pudo mostrar esta imagen.",
+                color = Color.White.copy(alpha = 0.75f),
+                style = MaterialTheme.typography.bodyMedium,
+              )
+            }
           }
         }
       }

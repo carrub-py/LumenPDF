@@ -451,4 +451,84 @@ describe('LumenPDF Desktop geometry, sync, and PDF toolbox', () => {
     expect(stamped[0].points[0].x).toBeCloseTo(0.38, 2);
     expect(stamped[0].points[1].x).toBeCloseTo(0.62, 2);
   });
+
+  it('honors deletedIds tombstones during bidirectional sync so deleted annotations never resurrect', () => {
+    const localState: LumenDatabaseState = {
+      ...EMPTY_DB_STATE,
+      documents: [
+        {
+          id: 'doc-1',
+          title: 'Química Orgánica',
+          filePath: 'C:\\PDFs\\Quimica.pdf',
+          sourceUri: 'C:\\PDFs\\Quimica.pdf',
+          collectionId: null,
+          pageCount: 50,
+          currentPage: 5,
+          fileSizeBytes: 2048,
+          isFavorite: false,
+          addedAt: 10,
+          lastOpenedAt: 50,
+          totalReadSeconds: 120,
+        },
+      ],
+      strokes: [
+        {
+          id: 'stroke-keep',
+          documentId: 'doc-1',
+          pageIndex: 1,
+          tool: 'PEN',
+          colorArgb: LUMEN_MARKER_COLORS[0].argb,
+          widthNormalized: 0.01,
+          alpha: 1,
+          points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }],
+          createdAt: 100,
+        },
+      ],
+      deletedIds: {
+        'stroke-erased-locally': 500,
+        'note-erased-locally': 500,
+      },
+    };
+
+    const remotePayload = buildRedmiPadCompatibleBackup({
+      ...EMPTY_DB_STATE,
+      documents: localState.documents,
+      strokes: [
+        ...localState.strokes,
+        {
+          id: 'stroke-erased-locally',
+          documentId: 'doc-1',
+          pageIndex: 1,
+          tool: 'HIGHLIGHTER_FREE',
+          colorArgb: LUMEN_MARKER_COLORS[1].argb,
+          widthNormalized: 0.03,
+          alpha: 0.4,
+          points: [{ x: 0.2, y: 0.3 }, { x: 0.6, y: 0.3 }],
+          createdAt: 200,
+        },
+      ],
+      notes: [
+        {
+          id: 'note-erased-locally',
+          documentId: 'doc-1',
+          pageIndex: 1,
+          normX: 0.4,
+          normY: 0.4,
+          colorArgb: LUMEN_MARKER_COLORS[0].argb,
+          content: 'Nota borrada',
+          createdAt: 150,
+          updatedAt: 300,
+        },
+      ],
+      deletedIds: {
+        'stroke-keep': 900, // deleted on tablet at t=900 > createdAt=100
+      },
+    });
+
+    const merged = mergeBidirectionalSync(localState, remotePayload);
+    expect(merged.nextState.strokes).toHaveLength(0);
+    expect(merged.nextState.notes).toHaveLength(0);
+    expect(merged.nextState.deletedIds?.['stroke-erased-locally']).toBe(500);
+    expect(merged.nextState.deletedIds?.['stroke-keep']).toBe(900);
+  });
 });

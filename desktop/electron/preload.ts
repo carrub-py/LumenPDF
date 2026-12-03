@@ -63,16 +63,22 @@ contextBridge.exposeInMainWorld('lumenApi', {
   watchSyncFolder: (folderPath: string | null) =>
     ipcRenderer.invoke('lumen:watch-sync-folder', folderPath),
   readSyncFolder: (folderPath: string) => ipcRenderer.invoke('lumen:read-sync-folder', folderPath),
-  writeSyncFolder: (folderPath: string, mergedJson: string, pdfPathsToMirror: string[]) =>
-    ipcRenderer.invoke('lumen:write-sync-folder', folderPath, mergedJson, pdfPathsToMirror),
+  writeSyncFolder: (
+    folderPath: string,
+    mergedJson: string,
+    pdfPathsToMirror: Array<string | { filePath: string; title?: string }>,
+  ) => ipcRenderer.invoke('lumen:write-sync-folder', folderPath, mergedJson, pdfPathsToMirror),
   googleDriveStatus: () => ipcRenderer.invoke('lumen:gdrive-status'),
   googleDriveConnect: (clientId: string, clientSecret: string) =>
     ipcRenderer.invoke('lumen:gdrive-connect', clientId, clientSecret),
   googleDriveDisconnect: () => ipcRenderer.invoke('lumen:gdrive-disconnect'),
   googleDrivePull: (folderName: string, existingTitlesLower: string[]) =>
     ipcRenderer.invoke('lumen:gdrive-pull', folderName, existingTitlesLower),
-  googleDrivePush: (folderName: string, mergedJson: string, pdfPathsToUpload: string[]) =>
-    ipcRenderer.invoke('lumen:gdrive-push', folderName, mergedJson, pdfPathsToUpload),
+  googleDrivePush: (
+    folderName: string,
+    mergedJson: string,
+    pdfPathsToUpload: Array<string | { filePath: string; title?: string }>,
+  ) => ipcRenderer.invoke('lumen:gdrive-push', folderName, mergedJson, pdfPathsToUpload),
   openExternal: (url: string) => ipcRenderer.invoke('lumen:open-external', url),
   onSyncFolderChanged: (callback: (folderPath: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, fp: string) => callback(fp);

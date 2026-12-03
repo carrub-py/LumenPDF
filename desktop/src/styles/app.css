@@ -1465,6 +1465,15 @@ body,
   cursor: zoom-in;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 }
+/* Keep stacked Image Occlusion Enhanced masks pixel-aligned */
+.anki-card-content #io-wrapper img,
+.anki-card-content #io-overlay img,
+.anki-card-content .io-overlay img {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+  max-height: none;
+}
 .anki-card-content hr {
   border: none;
   border-top: 1px dashed var(--study-card-border);

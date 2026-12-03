@@ -5,10 +5,13 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 export const WIFI_UDP_DISCOVERY_PORT = 47832;
 export const WIFI_HTTP_DEFAULT_PORT = 47833;
-const MAX_PDF_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB safety cap
+const MAX_PDF_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB streaming cap
+const PIN_MAX_FAILURES = 5;
+const PIN_LOCKOUT_MS = 60 * 1000;
 
 export interface WifiDocSummary {
   id: string;
@@ -45,6 +48,7 @@ let activeDocPage = 0;
 let cachedDocs: WifiDocSummary[] = [];
 let getMainWindowRef: () => BrowserWindow | null = () => null;
 const recentPeers = new Map<string, number>();
+const failedPinByIp = new Map<string, { count: number; lockedUntil: number }>();
 
 // Pending IPC merge promises waiting for renderer response
 const pendingMerges = new Map<
@@ -88,12 +92,20 @@ export function getOrCreateWifiPin(): string {
 
 export function regenerateWifiPin(): string {
   const pin = generateFourDigitPin();
+  failedPinByIp.clear();
   try {
     fs.writeFileSync(getPinFilePath(), pin, 'utf-8');
   } catch {
     // ignore
   }
   return pin;
+}
+
+function verifyPinTimingSafe(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf-8');
+  const b = Buffer.from(expected, 'utf-8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 export function getLocalLanIpv4Addresses(): string[] {
@@ -116,7 +128,12 @@ export function getLocalLanIpv4Addresses(): string[] {
     for (const addr of addrs) {
       if (addr.family !== 'IPv4' || addr.internal) continue;
       if (addr.address.startsWith('169.254.')) continue; // link-local APIPA
-      if (!isVirtual && (addr.address.startsWith('192.168.') || addr.address.startsWith('10.') || /^172\.(1[6-9]|2\d|3[0-1])\./.test(addr.address))) {
+      if (
+        !isVirtual &&
+        (addr.address.startsWith('192.168.') ||
+          addr.address.startsWith('10.') ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(addr.address))
+      ) {
         preferred.push(addr.address);
       } else {
         fallback.push(addr.address);
@@ -186,17 +203,83 @@ function readRequestBody(req: http.IncomingMessage, maxBytes: number): Promise<B
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let settled = false;
     req.on('data', (chunk: Buffer) => {
+      if (settled) return;
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('Archivo demasiado grande para transferencia Wi-Fi.'));
+        settled = true;
+        reject(new Error('Carga útil demasiado grande para transferencia Wi-Fi.'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+function streamRequestToFile(
+  req: http.IncomingMessage,
+  destPath: string,
+  maxBytes: number,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    let settled = false;
+    const out = fs.createWriteStream(destPath);
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        out.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        fs.rmSync(destPath, { force: true });
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        fail(new Error('Archivo PDF demasiado grande para transferencia Wi-Fi (límite 500 MB).'));
+        return;
+      }
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once('drain', () => req.resume());
+      }
+    });
+    req.on('end', () => {
+      if (settled) return;
+      out.end(() => {
+        if (!settled) {
+          settled = true;
+          resolve(total);
+        }
+      });
+    });
+    req.on('error', fail);
+    out.on('error', fail);
   });
 }
 
@@ -248,15 +331,32 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
-  // PIN verification for all data/file endpoints
-  const expectedPin = getOrCreateWifiPin();
-  const providedPin = String(req.headers['x-lumen-pin'] || reqUrl.searchParams.get('pin') || '').trim();
-  if (providedPin !== expectedPin) {
-    sendJson(res, 401, { error: 'PIN incorrecto. Revisá el código de 4 dígitos en LumenPDF PC.' });
+  // Rate-limit brute-force PIN attempts per IP
+  const now = Date.now();
+  const lockInfo = failedPinByIp.get(remoteIp);
+  if (lockInfo && lockInfo.lockedUntil > now) {
+    const secs = Math.ceil((lockInfo.lockedUntil - now) / 1000);
+    sendJson(res, 429, {
+      error: `Demasiados intentos fallidos de PIN. Esperá ${secs}s o regenerá el PIN en la PC.`,
+    });
     return;
   }
 
-  recentPeers.set(remoteIp, Date.now());
+  // PIN verification for all data/file endpoints
+  const expectedPin = getOrCreateWifiPin();
+  const providedPin = String(req.headers['x-lumen-pin'] || reqUrl.searchParams.get('pin') || '').trim();
+  if (!verifyPinTimingSafe(providedPin, expectedPin)) {
+    const count = (lockInfo && lockInfo.lockedUntil <= now ? 0 : lockInfo?.count || 0) + 1;
+    failedPinByIp.set(remoteIp, {
+      count,
+      lockedUntil: count >= PIN_MAX_FAILURES ? now + PIN_LOCKOUT_MS : 0,
+    });
+    sendJson(res, 401, { error: 'PIN incorrecto. Revisá el código de 4 dígitos en LumenPDF PC.' });
+    return;
+  }
+  failedPinByIp.delete(remoteIp);
+
+  recentPeers.set(remoteIp, now);
 
   // 1. Library & currently open PDF summary
   if (req.method === 'GET' && pathname === '/api/info') {
@@ -284,7 +384,7 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
     try {
       let incomingJson: string | null = null;
       if (req.method === 'POST') {
-        const bodyBuf = await readRequestBody(req, 20 * 1024 * 1024);
+        const bodyBuf = await readRequestBody(req, 25 * 1024 * 1024);
         const text = bodyBuf.toString('utf-8').trim();
         if (text.startsWith('{')) incomingJson = text;
       }
@@ -310,7 +410,7 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
-  // 3. Download a PDF from PC -> Android
+  // 3. Download a PDF from PC -> Android (streaming pipeline with safe FD cleanup on abort)
   if (req.method === 'GET' && pathname === '/api/pdf') {
     const titleParam = (reqUrl.searchParams.get('title') || '').trim().toLowerCase();
     const idParam = (reqUrl.searchParams.get('id') || '').trim();
@@ -331,35 +431,36 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
         'Content-Disposition': `attachment; filename="${encodeURIComponent(match.title)}.pdf"`,
         'Cache-Control': 'no-store',
       });
-      fs.createReadStream(match.filePath).pipe(res);
       lastPeerEvent = `PDF enviado a ${remoteIp}: ${match.title}`;
-    } catch (err) {
-      sendJson(res, 500, { error: (err as Error).message });
+      await pipeline(fs.createReadStream(match.filePath), res);
+    } catch {
+      // Ignore client abort mid-stream
     }
     return;
   }
 
-  // 4. Upload a PDF from Android -> PC
+  // 4. Upload a PDF from Android -> PC (streaming directly to disk — zero RAM bloat)
   if (req.method === 'POST' && pathname === '/api/pdf') {
     const rawTitle = (reqUrl.searchParams.get('title') || 'Documento_WiFi').trim();
     const cleanTitle = rawTitle.replace(/\.pdf$/i, '').trim() || 'Documento_WiFi';
     try {
-      const buf = await readRequestBody(req, MAX_PDF_UPLOAD_BYTES);
-      if (buf.byteLength < 100) {
-        sendJson(res, 400, { error: 'Archivo PDF vacío o inválido.' });
-        return;
-      }
       const existing = cachedDocs.find(
         (d) => d.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
       );
       if (existing && fs.existsSync(existing.filePath)) {
+        req.resume(); // Drain incoming stream cleanly
         sendJson(res, 200, { ok: true, alreadyExists: true, title: existing.title });
         return;
       }
 
       const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '_')}_${Date.now().toString(36)}.pdf`;
       const destPath = path.join(getManagedPdfsDir(), safeFile);
-      fs.writeFileSync(destPath, buf);
+      const byteLength = await streamRequestToFile(req, destPath, MAX_PDF_UPLOAD_BYTES);
+      if (byteLength < 100) {
+        fs.rmSync(destPath, { force: true });
+        sendJson(res, 400, { error: 'Archivo PDF vacío o inválido.' });
+        return;
+      }
 
       lastPeerEvent = `PDF recibido desde ${remoteIp}: ${cleanTitle}`;
       const win = getMainWindowRef();
@@ -367,14 +468,16 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
         win.webContents.send('lumen:wifi-pdf-received', {
           filePath: destPath,
           title: cleanTitle,
-          fileSizeBytes: buf.byteLength,
+          fileSizeBytes: byteLength,
           openNow: reqUrl.searchParams.get('open') === '1',
           pageIndex: Number.parseInt(reqUrl.searchParams.get('page') || '0', 10) || 0,
         });
       }
-      sendJson(res, 200, { ok: true, title: cleanTitle, fileSizeBytes: buf.byteLength });
+      sendJson(res, 200, { ok: true, title: cleanTitle, fileSizeBytes: byteLength });
     } catch (err) {
-      sendJson(res, 500, { error: (err as Error).message });
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: (err as Error).message });
+      }
     }
     return;
   }

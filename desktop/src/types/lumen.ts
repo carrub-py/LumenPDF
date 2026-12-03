@@ -147,6 +147,7 @@ export interface LumenDatabaseState {
   watchedFolders?: string[];
   wifiSyncEnabled?: boolean;
   savedSignature?: SavedSignature | null;
+  deletedIds?: Record<string, number>;
 }
 
 // 100% schema-compatible with Android LumenPDF 2.0 BackupManager.kt
@@ -199,6 +200,7 @@ export interface LumenBackupPayload {
     createdAt: number;
   }>;
   readingDays: Record<string, number>;
+  deletedIds?: Record<string, number>;
 }
 
 export interface MarkerColorOption {
@@ -269,4 +271,5 @@ export const EMPTY_DB_STATE: LumenDatabaseState = {
   watchedFolders: [],
   wifiSyncEnabled: true,
   savedSignature: null,
+  deletedIds: {},
 };

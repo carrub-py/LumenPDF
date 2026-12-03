@@ -31,10 +31,15 @@ class PdfTtsController(
   private val _state = MutableStateFlow(TtsUiState())
   val state: StateFlow<TtsUiState> = _state.asStateFlow()
 
+  @Volatile
   private var tts: TextToSpeech? = null
+  @Volatile
   private var speechRate: Float = 1.0f
+  @Volatile
   private var currentChunks: List<String> = emptyList()
+  @Volatile
   private var currentChunkIndex: Int = 0
+  @Volatile
   private var activePageIndex: Int = -1
 
   init {
@@ -57,6 +62,8 @@ class PdfTtsController(
 
             override fun onDone(utteranceId: String?) {
               if (!_state.value.isSpeaking || _state.value.isPaused) return
+              val expectedId = "lumen_p${activePageIndex}_c${currentChunkIndex}"
+              if (utteranceId != null && utteranceId != expectedId) return
               val nextIdx = currentChunkIndex + 1
               if (nextIdx < currentChunks.size) {
                 currentChunkIndex = nextIdx

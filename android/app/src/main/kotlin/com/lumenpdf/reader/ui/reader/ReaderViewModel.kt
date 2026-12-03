@@ -182,16 +182,24 @@ class ReaderViewModel(
       val engine = openResult.getOrThrow()
       _renderEngine.value?.close()
       _renderEngine.value = engine
+      textEngine?.close()
+      textEngine = null
+      ttsController?.close()
+      ttsController = null
 
       val dims = engine.preloadInitialDimensions(limit = 50)
       val strokes = repository.loadStrokes(documentId)
       val notes = repository.loadNotes(documentId)
       val bookmarks = repository.loadBookmarks(documentId)
       val safePage = doc.currentPage.coerceIn(0, (engine.pageCount - 1).coerceAtLeast(0))
+      val effectiveDoc = engine.effectiveDocument(doc).copy(
+        pageCount = engine.pageCount,
+        currentPage = safePage,
+      )
 
       _uiState.update {
         it.copy(
-          document = doc.copy(pageCount = engine.pageCount, currentPage = safePage),
+          document = effectiveDoc,
           pageCount = engine.pageCount,
           currentPage = safePage,
           pageDimensions = dims,
@@ -212,8 +220,8 @@ class ReaderViewModel(
         _uiState.update { it.copy(cropInsets = insets) }
       }
 
-      // Initialize lazy PDFBox text/TOC engine and extract Table of Contents in background
-      val textAndToc = PdfTextAndTocEngine(appContext, doc)
+      // Initialize lazy PDFBox text/TOC engine on effectiveDoc (works on password-unlocked PDFs too!)
+      val textAndToc = PdfTextAndTocEngine(appContext, effectiveDoc)
       textEngine = textAndToc
       launch {
         _uiState.update { it.copy(tocLoading = true) }
@@ -1061,10 +1069,7 @@ class ReaderViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(snackbarMessage = "Enviando a la PC por Wi-Fi...") }
       repository.updateProgress(doc.id, currentPage, _uiState.value.pageCount)
-      val bytes = repository.readDocumentPdfBytes(doc)
-      if (bytes != null) {
-        WifiSyncClient.uploadPdfBytes(host, port, pin, doc.title, bytes)
-      }
+      repository.uploadDocumentToWifiPeer(host, port, pin, doc)
       val localJson = repository.buildCurrentBackupJson()
       WifiSyncClient.syncBidirectionally(host, port, pin, localJson).onSuccess { ex ->
         repository.applyRemoteBackupJson(ex.mergedBackupJson)

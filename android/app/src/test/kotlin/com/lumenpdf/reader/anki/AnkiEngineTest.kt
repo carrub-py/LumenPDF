@@ -4,7 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 
 class AnkiEngineTest {
@@ -140,5 +144,76 @@ class AnkiEngineTest {
     val partial = AnkiTemplateEngine.diffTypedAnswer("mitocondra", "mitocondria")
     assertFalse(partial.exactMatch)
     assertTrue(partial.segments.any { it.status == DiffSegmentStatus.MISSING && it.text == "i" })
+  }
+
+  @Test
+  fun streamCopyAutoDecompressZstdClosesWrapperWithoutClosingUnderlyingZipStream() {
+    var underlyingClosed = false
+    var wrapperClosed = false
+    val zstdMagicAndPayload = byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte(), 1, 2, 3, 4)
+    val underlying = object : ByteArrayInputStream(zstdMagicAndPayload) {
+      override fun close() {
+        underlyingClosed = true
+        super.close()
+      }
+    }
+    val tempOut = File.createTempFile("lumen_zstd_test_", ".bin")
+    try {
+      AnkiProtobuf.streamCopyAutoDecompressZstd(underlying, tempOut) { inner: InputStream ->
+        object : FilterInputStream(inner) {
+          override fun close() {
+            wrapperClosed = true
+            super.close()
+          }
+        }
+      }
+      assertTrue("Zstd wrapper must be closed deterministically after entry", wrapperClosed)
+      assertFalse("Underlying ZipInputStream must NOT be closed mid-archive", underlyingClosed)
+      assertEquals(zstdMagicAndPayload.size.toLong(), tempOut.length())
+    } finally {
+      tempOut.delete()
+    }
+  }
+
+  @Test
+  fun handlesNestedBraceClozeInequalitiesSanitizationAndPlusMediaUrls() {
+    val card = AnkiCard(
+      id = "c_sec",
+      deckId = "d_sec",
+      importId = "imp_sec",
+      noteId = "n_sec",
+      ord = 0,
+      deckName = "Matemática",
+      modelName = "Cloze",
+      templateName = "Cloze",
+      isCloze = true,
+      css = ".card { color: #fff; } </style><script>evil()</script>",
+      qfmt = "{{cloze:Text}}",
+      afmt = "{{cloze:Text}}<hr id=answer>{{Extra}}",
+      fields = mapOf(
+        "Text" to """Valor: {{c1::\(\frac{1}{\sqrt{2}}\)::<b>pista</b>}} <img src="C++.png" onerror="alert(1)"><script>bad()</script>""",
+        "Extra" to """Desigualdad: \(a &lt; b\) [sound:audio+1.mp3]""",
+      ),
+      fieldOrder = listOf("Text", "Extra"),
+      tags = emptyList(),
+      state = AnkiCardState.NEW,
+      dueAt = 0L,
+      intervalDays = 0.0,
+      easeFactor = 2.5,
+      reps = 0,
+      lapses = 0,
+      flagged = false,
+      suspended = false,
+    )
+
+    val rendered = AnkiTemplateEngine.renderCard(card)
+    assertFalse(rendered.frontHtml.contains("<script"))
+    assertFalse(rendered.frontHtml.contains("onerror"))
+    assertFalse(rendered.scopedCss.contains("</style"))
+    assertTrue(rendered.frontHtml.contains("[&lt;b&gt;pista&lt;/b&gt;]"))
+    assertTrue(rendered.frontHtml.contains("C%2B%2B.png"))
+    assertTrue(rendered.backHtml.contains("lumen-frac"))
+    assertTrue(rendered.backHtml.contains("&lt;"))
+    assertEquals(listOf(1, 2), AnkiTemplateEngine.extractClozeNumbers("{{c1::uno}} y {{c2::dos}}"))
   }
 }

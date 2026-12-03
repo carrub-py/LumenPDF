@@ -50,6 +50,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'LIBRARY' | 'ANKI' | string>('LIBRARY');
   const [splitDocId, setSplitDocId] = useState<string | null>(null);
   const [splitAnki, setSplitAnki] = useState(false);
+  const [focusedSplitArea, setFocusedSplitArea] = useState<'PDF' | 'ANKI'>('PDF');
   const [ankiDueBadge, setAnkiDueBadge] = useState(0);
   const [pendingAnkiImports, setPendingAnkiImports] = useState<string[]>([]);
   const [showToolbox, setShowToolbox] = useState(false);
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
 
   const dbRef = useRef<LumenDatabaseState>(EMPTY_DB_STATE);
   const syncInProgressRef = useRef(false);
+  const inFlightImportsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const autoSyncTimerRef = useRef<number | null>(null);
@@ -89,7 +91,7 @@ export const App: React.FC = () => {
   const persistState = useCallback((next: LumenDatabaseState) => {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      window.lumenApi.saveState(next);
+      window.lumenApi.saveState(next).catch(() => {});
     }, 220);
   }, []);
 
@@ -117,15 +119,22 @@ export const App: React.FC = () => {
       let addedCount = 0;
 
       for (const f of files) {
+        const pathKey = f.filePath.toLowerCase();
+        const titleKey = f.title.trim().toLowerCase();
+        if (inFlightImportsRef.current.has(pathKey) || inFlightImportsRef.current.has(titleKey)) {
+          continue;
+        }
         const existing = dbRef.current.documents.find(
           (d) =>
-            d.filePath.toLowerCase() === f.filePath.toLowerCase() ||
-            d.title.trim().toLowerCase() === f.title.trim().toLowerCase(),
+            d.filePath.toLowerCase() === pathKey ||
+            d.title.trim().toLowerCase() === titleKey,
         );
         if (existing) {
           if (!firstDocId) firstDocId = existing.id;
           continue;
         }
+        inFlightImportsRef.current.add(pathKey);
+        inFlightImportsRef.current.add(titleKey);
         try {
           const bytes = await window.lumenApi.readPdfBytes(f.filePath);
           const doc = await loadPdfDocument(bytes);
@@ -150,10 +159,18 @@ export const App: React.FC = () => {
             lastOpenedAt: now,
             totalReadSeconds: 0,
           };
-          updateDb((prev) => ({
-            ...prev,
-            documents: [record, ...prev.documents],
-          }));
+          updateDb((prev) => {
+            if (
+              prev.documents.some(
+                (d) =>
+                  d.filePath.toLowerCase() === pathKey ||
+                  d.title.trim().toLowerCase() === titleKey,
+              )
+            ) {
+              return prev;
+            }
+            return { ...prev, documents: [record, ...prev.documents] };
+          });
           if (!firstDocId) firstDocId = id;
           addedCount++;
         } catch (err) {
@@ -174,13 +191,24 @@ export const App: React.FC = () => {
               lastOpenedAt: now,
               totalReadSeconds: 0,
             };
-            updateDb((prev) => ({
-              ...prev,
-              documents: [record, ...prev.documents],
-            }));
+            updateDb((prev) => {
+              if (
+                prev.documents.some(
+                  (d) =>
+                    d.filePath.toLowerCase() === pathKey ||
+                    d.title.trim().toLowerCase() === titleKey,
+                )
+              ) {
+                return prev;
+              }
+              return { ...prev, documents: [record, ...prev.documents] };
+            });
             if (!firstDocId) firstDocId = id;
             addedCount++;
           }
+        } finally {
+          inFlightImportsRef.current.delete(pathKey);
+          inFlightImportsRef.current.delete(titleKey);
         }
       }
 
@@ -236,7 +264,7 @@ export const App: React.FC = () => {
           const pdfsToMirror = cfg.syncPdfsInFolder
             ? dbRef.current.documents
                 .filter((d) => d.id !== 'lumen-welcome-guide-v2')
-                .map((d) => d.filePath)
+                .map((d) => ({ filePath: d.filePath, title: d.title }))
             : [];
           const { mirroredCount } = await window.lumenApi.writeSyncFolder(
             cfg.folderPath,
@@ -289,7 +317,7 @@ export const App: React.FC = () => {
           const pdfsToUpload = cfg.syncPdfsInFolder
             ? dbRef.current.documents
                 .filter((d) => d.id !== 'lumen-welcome-guide-v2')
-                .map((d) => d.filePath)
+                .map((d) => ({ filePath: d.filePath, title: d.title }))
             : [];
           const { uploadedPdfCount } = await window.lumenApi.googleDrivePush(
             cfg.googleDriveFolderName || 'LumenPDF Sync',
@@ -578,10 +606,11 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [db.syncConfig?.mode, db.syncConfig?.autoSyncEnabled, runCloudSync]);
 
-  // Track active reading seconds every 15s while a PDF tab is open
+  // Track active reading seconds every 15s while a PDF tab is open & window is focused
   useEffect(() => {
-    if (activeTab === 'LIBRARY') return;
+    if (activeTab === 'LIBRARY' || activeTab === 'ANKI') return;
     const id = window.setInterval(() => {
+      if (document.hidden || !document.hasFocus()) return;
       const day = todayDayKey();
       updateDb((prev) => ({
         ...prev,
@@ -600,17 +629,20 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (including Ctrl+Tab / Ctrl+1..9 tab switching)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+      if (document.querySelector('.modal-backdrop') && e.key !== 'F1') return;
+
       if (e.ctrlKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         window.lumenApi.pickPdfs().then((picked) => importFilesIntoLibrary(picked, null, picked.length === 1));
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && activeTab !== 'LIBRARY') {
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && activeTab !== 'LIBRARY' && activeTab !== 'ANKI') {
         e.preventDefault();
         closeTab(activeTab);
       } else if (e.ctrlKey && e.key === 'Tab') {
         e.preventDefault();
-        const allTabs: Array<'LIBRARY' | string> = ['LIBRARY', ...openTabIds];
+        const allTabs: Array<'LIBRARY' | 'ANKI' | string> = ['LIBRARY', 'ANKI', ...openTabIds];
         if (allTabs.length > 1) {
           const curIdx = allTabs.indexOf(activeTab);
           const delta = e.shiftKey ? -1 : 1;
@@ -619,7 +651,7 @@ export const App: React.FC = () => {
         }
       } else if (e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1;
-        const allTabs: Array<'LIBRARY' | string> = ['LIBRARY', ...openTabIds];
+        const allTabs: Array<'LIBRARY' | 'ANKI' | string> = ['LIBRARY', 'ANKI', ...openTabIds];
         if (idx < allTabs.length) {
           e.preventDefault();
           setActiveTab(allTabs[idx]);
@@ -916,7 +948,12 @@ export const App: React.FC = () => {
             title="Pantalla dividida: leer PDF a la izquierda y estudiar Anki a la derecha"
             onClick={() => {
               setSplitAnki((v) => {
-                if (!v) setSplitDocId(null);
+                if (!v) {
+                  setSplitDocId(null);
+                  setFocusedSplitArea('ANKI');
+                } else {
+                  setFocusedSplitArea('PDF');
+                }
                 return !v;
               });
             }}
@@ -951,6 +988,7 @@ export const App: React.FC = () => {
       {/* Main Workspace */}
       {activeTab === 'ANKI' ? (
         <AnkiHubView
+          shortcutsEnabled={!showDriveSync && !showToolbox && !showShortcuts}
           externalImportPaths={pendingAnkiImports}
           onExternalImportsConsumed={() => setPendingAnkiImports([])}
           onNotify={notify}
@@ -992,13 +1030,21 @@ export const App: React.FC = () => {
           onDeleteDocument={async (doc) => {
             closeTab(doc.id);
             await window.lumenApi.deleteManagedAssets(doc.id, doc.filePath);
-            updateDbAndSync((prev) => ({
-              ...prev,
-              documents: prev.documents.filter((d) => d.id !== doc.id),
-              strokes: prev.strokes.filter((s) => s.documentId !== doc.id),
-              notes: prev.notes.filter((n) => n.documentId !== doc.id),
-              bookmarks: prev.bookmarks.filter((b) => b.documentId !== doc.id),
-            }));
+            updateDbAndSync((prev) => {
+              const now = Date.now();
+              const nextDel = { ...(prev.deletedIds || {}), [doc.id]: now };
+              for (const s of prev.strokes) if (s.documentId === doc.id) nextDel[s.id] = now;
+              for (const n of prev.notes) if (n.documentId === doc.id) nextDel[n.id] = now;
+              for (const b of prev.bookmarks) if (b.documentId === doc.id) nextDel[b.id] = now;
+              return {
+                ...prev,
+                documents: prev.documents.filter((d) => d.id !== doc.id),
+                strokes: prev.strokes.filter((s) => s.documentId !== doc.id),
+                notes: prev.notes.filter((n) => n.documentId !== doc.id),
+                bookmarks: prev.bookmarks.filter((b) => b.documentId !== doc.id),
+                deletedIds: nextDel,
+              };
+            });
             notify(`Quitado de la biblioteca: ${doc.title}`);
           }}
           onCreateCollection={(name, colorArgb) =>
@@ -1017,6 +1063,7 @@ export const App: React.FC = () => {
               documents: prev.documents.map((d) =>
                 d.collectionId === collectionId ? { ...d, collectionId: null } : d,
               ),
+              deletedIds: { ...(prev.deletedIds || {}), [collectionId]: Date.now() },
             }))
           }
           onToggleAppTheme={() => updatePreferences({ appDarkMode: !db.preferences.appDarkMode })}
@@ -1026,110 +1073,153 @@ export const App: React.FC = () => {
         />
       ) : (
         <div className="reader-panes">
-          <ReaderPane
-            key={`primary-${activeDoc.id}`}
-            documentRecord={activeDoc}
-            isPrimaryPane={true}
-            isSplitActive={splitDoc !== null}
-            preferences={db.preferences}
-            savedSignature={db.savedSignature || null}
-            handoffTargetPage={handoffPageMap[activeDoc.id] ?? null}
-            strokes={db.strokes.filter((s) => s.documentId === activeDoc.id)}
-            notes={db.notes.filter((n) => n.documentId === activeDoc.id)}
-            bookmarks={db.bookmarks.filter((b) => b.documentId === activeDoc.id)}
-            onUpdatePreferences={updatePreferences}
-            onSaveSignature={(sig: SavedSignature | null) =>
-              updateDb((prev) => ({ ...prev, savedSignature: sig }))
-            }
-            onApplyProfile={applyComfortProfile}
-            onUpdateProgress={(docId, currentPage, pageCount) =>
-              updateDbAndSync((prev) => ({
-                ...prev,
-                documents: prev.documents.map((d) =>
-                  d.id === docId
-                    ? { ...d, currentPage, pageCount: pageCount || d.pageCount, lastOpenedAt: Date.now() }
-                    : d,
-                ),
-              }))
-            }
-            onAddStroke={(stroke: AnnotationStroke) =>
-              updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }))
-            }
-            onRemoveStroke={(strokeId: string) =>
-              updateDbAndSync((prev) => ({ ...prev, strokes: prev.strokes.filter((s) => s.id !== strokeId) }))
-            }
-            onClearPageStrokes={(docId: string, pageIndex: number) =>
-              updateDbAndSync((prev) => ({
-                ...prev,
-                strokes: prev.strokes.filter((s) => !(s.documentId === docId && s.pageIndex === pageIndex)),
-              }))
-            }
-            onRestoreStrokes={(restored: AnnotationStroke[]) =>
-              updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, ...restored] }))
-            }
-            onSaveNote={(note: StickyNote) =>
-              updateDbAndSync((prev) => ({
-                ...prev,
-                notes: [...prev.notes.filter((n) => n.id !== note.id), note],
-              }))
-            }
-            onDeleteNote={(noteId: string) =>
-              updateDbAndSync((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }))
-            }
-            onToggleBookmark={(docId, pageIndex) =>
-              updateDbAndSync((prev) => {
-                const exists = prev.bookmarks.some((b) => b.documentId === docId && b.pageIndex === pageIndex);
-                if (exists) {
-                  notify(`Marcador quitado de página ${pageIndex + 1}`);
+          <div
+            style={{ display: 'flex', flex: 1, minWidth: 0, height: '100%' }}
+            onPointerDownCapture={() => {
+              if (splitAnki && focusedSplitArea !== 'PDF') setFocusedSplitArea('PDF');
+            }}
+          >
+            <ReaderPane
+              key={`primary-${activeDoc.id}`}
+              documentRecord={activeDoc}
+              isPrimaryPane={true}
+              isSplitActive={splitDoc !== null || splitAnki}
+              shortcutsEnabled={
+                !showDriveSync &&
+                !showToolbox &&
+                !showShortcuts &&
+                (!splitAnki || focusedSplitArea === 'PDF')
+              }
+              preferences={db.preferences}
+              savedSignature={db.savedSignature || null}
+              handoffTargetPage={handoffPageMap[activeDoc.id] ?? null}
+              strokes={db.strokes.filter((s) => s.documentId === activeDoc.id)}
+              notes={db.notes.filter((n) => n.documentId === activeDoc.id)}
+              bookmarks={db.bookmarks.filter((b) => b.documentId === activeDoc.id)}
+              onUpdatePreferences={updatePreferences}
+              onSaveSignature={(sig: SavedSignature | null) =>
+                updateDb((prev) => ({ ...prev, savedSignature: sig }))
+              }
+              onApplyProfile={applyComfortProfile}
+              onUpdateProgress={(docId, currentPage, pageCount) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === docId
+                      ? { ...d, currentPage, pageCount: pageCount || d.pageCount, lastOpenedAt: Date.now() }
+                      : d,
+                  ),
+                }))
+              }
+              onAddStroke={(stroke: AnnotationStroke) =>
+                updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }))
+              }
+              onRemoveStroke={(strokeId: string) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  strokes: prev.strokes.filter((s) => s.id !== strokeId),
+                  deletedIds: { ...(prev.deletedIds || {}), [strokeId]: Date.now() },
+                }))
+              }
+              onClearPageStrokes={(docId: string, pageIndex: number) =>
+                updateDbAndSync((prev) => {
+                  const now = Date.now();
+                  const nextDel = { ...(prev.deletedIds || {}) };
+                  for (const s of prev.strokes) {
+                    if (s.documentId === docId && s.pageIndex === pageIndex) nextDel[s.id] = now;
+                  }
+                  return {
+                    ...prev,
+                    strokes: prev.strokes.filter((s) => !(s.documentId === docId && s.pageIndex === pageIndex)),
+                    deletedIds: nextDel,
+                  };
+                })
+              }
+              onRestoreStrokes={(restored: AnnotationStroke[]) =>
+                updateDbAndSync((prev) => {
+                  const nextDel = { ...(prev.deletedIds || {}) };
+                  for (const r of restored) delete nextDel[r.id];
+                  return { ...prev, strokes: [...prev.strokes, ...restored], deletedIds: nextDel };
+                })
+              }
+              onSaveNote={(note: StickyNote) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  notes: [...prev.notes.filter((n) => n.id !== note.id), note],
+                }))
+              }
+              onDeleteNote={(noteId: string) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  notes: prev.notes.filter((n) => n.id !== noteId),
+                  deletedIds: { ...(prev.deletedIds || {}), [noteId]: Date.now() },
+                }))
+              }
+              onToggleBookmark={(docId, pageIndex) =>
+                updateDbAndSync((prev) => {
+                  const existingBm = prev.bookmarks.find(
+                    (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                  );
+                  if (existingBm) {
+                    notify(`Marcador quitado de página ${pageIndex + 1}`);
+                    return {
+                      ...prev,
+                      bookmarks: prev.bookmarks.filter((b) => b.id !== existingBm.id),
+                      deletedIds: { ...(prev.deletedIds || {}), [existingBm.id]: Date.now() },
+                    };
+                  }
+                  notify(`Página ${pageIndex + 1} guardada en marcadores`);
+                  return {
+                    ...prev,
+                    bookmarks: [
+                      ...prev.bookmarks,
+                      {
+                        id: crypto.randomUUID(),
+                        documentId: docId,
+                        pageIndex,
+                        label: `Página ${pageIndex + 1}`,
+                        createdAt: Date.now(),
+                      },
+                    ],
+                  };
+                })
+              }
+              onRenameBookmark={(docId, pageIndex, label) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  bookmarks: prev.bookmarks.map((b) =>
+                    b.documentId === docId && b.pageIndex === pageIndex ? { ...b, label } : b,
+                  ),
+                }))
+              }
+              onDeleteBookmark={(docId, pageIndex) =>
+                updateDbAndSync((prev) => {
+                  const target = prev.bookmarks.find(
+                    (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                  );
                   return {
                     ...prev,
                     bookmarks: prev.bookmarks.filter(
                       (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
                     ),
+                    deletedIds: target
+                      ? { ...(prev.deletedIds || {}), [target.id]: Date.now() }
+                      : prev.deletedIds,
                   };
-                }
-                notify(`Página ${pageIndex + 1} guardada en marcadores`);
-                return {
-                  ...prev,
-                  bookmarks: [
-                    ...prev.bookmarks,
-                    {
-                      id: crypto.randomUUID(),
-                      documentId: docId,
-                      pageIndex,
-                      label: `Página ${pageIndex + 1}`,
-                      createdAt: Date.now(),
-                    },
-                  ],
-                };
-              })
-            }
-            onRenameBookmark={(docId, pageIndex, label) =>
-              updateDbAndSync((prev) => ({
-                ...prev,
-                bookmarks: prev.bookmarks.map((b) =>
-                  b.documentId === docId && b.pageIndex === pageIndex ? { ...b, label } : b,
-                ),
-              }))
-            }
-            onDeleteBookmark={(docId, pageIndex) =>
-              updateDbAndSync((prev) => ({
-                ...prev,
-                bookmarks: prev.bookmarks.filter(
-                  (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
-                ),
-              }))
-            }
-            onToggleSplitView={() => {
-              if (splitDocId) {
-                setSplitDocId(null);
-              } else {
-                const other = openTabIds.find((id) => id !== activeDoc.id) || activeDoc.id;
-                setSplitDocId(other);
+                })
               }
-            }}
-            onNotify={notify}
-          />
+              onToggleSplitView={() => {
+                if (splitDocId) {
+                  setSplitDocId(null);
+                } else {
+                  setSplitAnki(false);
+                  const other = openTabIds.find((id) => id !== activeDoc.id) || activeDoc.id;
+                  setSplitDocId(other);
+                }
+              }}
+              onNotify={notify}
+            />
+          </div>
 
           {splitDoc && (
             <ReaderPane
@@ -1137,6 +1227,7 @@ export const App: React.FC = () => {
               documentRecord={splitDoc}
               isPrimaryPane={false}
               isSplitActive={true}
+              shortcutsEnabled={false}
               preferences={db.preferences}
               savedSignature={db.savedSignature || null}
               handoffTargetPage={handoffPageMap[splitDoc.id] ?? null}
@@ -1160,16 +1251,32 @@ export const App: React.FC = () => {
               }
               onAddStroke={(stroke) => updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }))}
               onRemoveStroke={(strokeId) =>
-                updateDbAndSync((prev) => ({ ...prev, strokes: prev.strokes.filter((s) => s.id !== strokeId) }))
-              }
-              onClearPageStrokes={(docId, pageIndex) =>
                 updateDbAndSync((prev) => ({
                   ...prev,
-                  strokes: prev.strokes.filter((s) => !(s.documentId === docId && s.pageIndex === pageIndex)),
+                  strokes: prev.strokes.filter((s) => s.id !== strokeId),
+                  deletedIds: { ...(prev.deletedIds || {}), [strokeId]: Date.now() },
                 }))
               }
+              onClearPageStrokes={(docId, pageIndex) =>
+                updateDbAndSync((prev) => {
+                  const now = Date.now();
+                  const nextDel = { ...(prev.deletedIds || {}) };
+                  for (const s of prev.strokes) {
+                    if (s.documentId === docId && s.pageIndex === pageIndex) nextDel[s.id] = now;
+                  }
+                  return {
+                    ...prev,
+                    strokes: prev.strokes.filter((s) => !(s.documentId === docId && s.pageIndex === pageIndex)),
+                    deletedIds: nextDel,
+                  };
+                })
+              }
               onRestoreStrokes={(restored) =>
-                updateDbAndSync((prev) => ({ ...prev, strokes: [...prev.strokes, ...restored] }))
+                updateDbAndSync((prev) => {
+                  const nextDel = { ...(prev.deletedIds || {}) };
+                  for (const r of restored) delete nextDel[r.id];
+                  return { ...prev, strokes: [...prev.strokes, ...restored], deletedIds: nextDel };
+                })
               }
               onSaveNote={(note) =>
                 updateDbAndSync((prev) => ({
@@ -1178,15 +1285,21 @@ export const App: React.FC = () => {
                 }))
               }
               onDeleteNote={(noteId) =>
-                updateDbAndSync((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }))
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  notes: prev.notes.filter((n) => n.id !== noteId),
+                  deletedIds: { ...(prev.deletedIds || {}), [noteId]: Date.now() },
+                }))
               }
               onToggleBookmark={(docId, pageIndex) =>
                 updateDbAndSync((prev) => {
-                  const exists = prev.bookmarks.some((b) => b.documentId === docId && b.pageIndex === pageIndex);
+                  const existingBm = prev.bookmarks.find(
+                    (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                  );
                   return {
                     ...prev,
-                    bookmarks: exists
-                      ? prev.bookmarks.filter((b) => !(b.documentId === docId && b.pageIndex === pageIndex))
+                    bookmarks: existingBm
+                      ? prev.bookmarks.filter((b) => b.id !== existingBm.id)
                       : [
                           ...prev.bookmarks,
                           {
@@ -1197,6 +1310,9 @@ export const App: React.FC = () => {
                             createdAt: Date.now(),
                           },
                         ],
+                    deletedIds: existingBm
+                      ? { ...(prev.deletedIds || {}), [existingBm.id]: Date.now() }
+                      : prev.deletedIds,
                   };
                 })
               }
@@ -1209,12 +1325,20 @@ export const App: React.FC = () => {
                 }))
               }
               onDeleteBookmark={(docId, pageIndex) =>
-                updateDbAndSync((prev) => ({
-                  ...prev,
-                  bookmarks: prev.bookmarks.filter(
-                    (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
-                  ),
-                }))
+                updateDbAndSync((prev) => {
+                  const target = prev.bookmarks.find(
+                    (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                  );
+                  return {
+                    ...prev,
+                    bookmarks: prev.bookmarks.filter(
+                      (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
+                    ),
+                    deletedIds: target
+                      ? { ...(prev.deletedIds || {}), [target.id]: Date.now() }
+                      : prev.deletedIds,
+                  };
+                })
               }
               onCloseSplitPane={() => setSplitDocId(null)}
               onNotify={notify}
@@ -1222,9 +1346,17 @@ export const App: React.FC = () => {
           )}
 
           {splitAnki && (
-            <div className="anki-split-pane">
+            <div
+              className="anki-split-pane"
+              onPointerDownCapture={() => {
+                if (focusedSplitArea !== 'ANKI') setFocusedSplitArea('ANKI');
+              }}
+            >
               <AnkiHubView
                 compact={true}
+                shortcutsEnabled={
+                  !showDriveSync && !showToolbox && !showShortcuts && focusedSplitArea === 'ANKI'
+                }
                 externalImportPaths={pendingAnkiImports}
                 onExternalImportsConsumed={() => setPendingAnkiImports([])}
                 onNotify={notify}

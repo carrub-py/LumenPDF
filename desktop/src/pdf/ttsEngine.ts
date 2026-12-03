@@ -162,6 +162,9 @@ export function playGentleChime() {
       osc.start(start);
       osc.stop(start + 0.7);
     });
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 1000);
   } catch {
     // Ignore audio context restriction errors
   }

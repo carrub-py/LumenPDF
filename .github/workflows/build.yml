@@ -41,4 +41,4 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
       - name: Run unit tests, lint and build APK
-        run: ./gradlew testDebugUnitTest assembleDebug lintVitalRelease --no-daemon
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease lintVitalRelease --no-daemon

@@ -348,3 +348,87 @@ describe('Anki scheduler & typing diff', () => {
     expect(partial.segments.some((s) => s.status === 'missing' && s.text === 'i')).toBe(true);
   });
 });
+
+describe('Anki security hardening, nested Cloze, KaTeX inequalities & multi-Cloze creation (v2.5.1)', () => {
+  it('sanitizes XSS vectors, preserves KaTeX < / > inequalities, and parses nested-brace Cloze', () => {
+    const hostileCard = {
+      id: 'c_sec',
+      deckId: 'd_sec',
+      importId: 'imp_sec',
+      noteId: 'n_sec',
+      ord: 0,
+      deckName: 'Física',
+      modelName: 'Cloze',
+      templateName: 'Cloze',
+      isCloze: true,
+      css: '.card { color: red; } </style><script>alert("xss")</script>',
+      qfmt: '{{cloze:Text}}',
+      afmt: '{{cloze:Text}}<hr id=answer>{{Extra}}',
+      fields: {
+        Text:
+          'Raíz: {{c1::\\(\\frac{1}{\\sqrt{2}}\\)::<b>pista</b>}} ' +
+          '<img src="C++%25.png" onerror="alert(1)"onload=alert(2)> ' +
+          '<a href="javascript:alert(3)">link</a><script>evil()</script>',
+        Extra: 'Desigualdad: \\(a &lt; b \\text{ y } x &gt; 0\\) [sound:pron+1.mp3]',
+      },
+      fieldOrder: ['Text', 'Extra'],
+      tags: [],
+      state: 'NEW' as const,
+      dueAt: 0,
+      intervalDays: 0,
+      easeFactor: 2.5,
+      reps: 0,
+      lapses: 0,
+      flagged: false,
+      suspended: false,
+    };
+
+    const rendered = renderAnkiCard(hostileCard);
+    expect(rendered.frontHtml).not.toContain('<script');
+    expect(rendered.frontHtml).not.toContain('onerror');
+    expect(rendered.frontHtml).not.toContain('onload');
+    expect(rendered.frontHtml).not.toContain('javascript:');
+    expect(rendered.scopedCss).not.toContain('</style');
+    // Escaped hint & nested LaTeX Cloze survived intact!
+    expect(rendered.frontHtml).toContain('[&lt;b&gt;pista&lt;/b&gt;]');
+    expect(rendered.backHtml).toContain('katex');
+    // KaTeX inequalities a < b and x > 0 rendered cleanly
+    expect(rendered.backHtml).toContain('&lt;');
+    // Media URLs with '+' and '%' encoded cleanly once
+    expect(rendered.frontHtml).toContain('lumen-anki://media/imp_sec/');
+    expect(rendered.backAudios).toHaveLength(1);
+    expect(rendered.backAudios[0].filename).toBe('pron+1.mp3');
+  });
+
+  it('generates all c1..cN Cloze cards and deduplicates identical manual cards', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-anki-multicloze-'));
+    try {
+      const store = new AnkiStore(tmpRoot);
+      const first = store.createManualCard({
+        deckName: 'Fisiología',
+        front: 'El {{c1::sodio}} sale y el {{c2::potasio}} entra.',
+        back: 'Bomba Na+/K+',
+        isCloze: true,
+      });
+      expect(first.isCloze).toBe(true);
+      const decks = store.listDecks();
+      expect(decks[0].totalCards).toBe(2);
+
+      // Creating identical manual card again deduplicates instead of duplicating
+      const dup = store.createManualCard({
+        deckName: 'Fisiología',
+        front: 'El {{c1::sodio}} sale y el {{c2::potasio}} entra.',
+        back: 'Bomba Na+/K+',
+        isCloze: true,
+      });
+      expect(dup.id).toBe(first.id);
+      expect(store.listDecks()[0].totalCards).toBe(2);
+
+      // Media path traversal is strictly rejected
+      expect(store.resolveMediaFile('../outside', 'secret.txt')).toBeNull();
+      store.close();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

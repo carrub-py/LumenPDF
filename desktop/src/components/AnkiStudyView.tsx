@@ -38,6 +38,7 @@ interface AnkiStudyViewProps {
   deck: AnkiDeckSummary;
   initialMode: AnkiStudyMode;
   compact?: boolean;
+  shortcutsEnabled?: boolean;
   onExit: () => void;
   onStatsChanged: () => void;
 }
@@ -67,6 +68,7 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
   deck,
   initialMode,
   compact = false,
+  shortcutsEnabled = true,
   onExit,
   onStatsChanged,
 }) => {
@@ -102,6 +104,7 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
   const [bestCombo, setBestCombo] = useState(0);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const cardStartedAtRef = useRef<number>(Date.now());
+  const isAnsweringRef = useRef<boolean>(false);
   const frontContentRef = useRef<HTMLDivElement | null>(null);
   const backContentRef = useRef<HTMLDivElement | null>(null);
 
@@ -165,17 +168,28 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
     };
   }, [mode, currentCard?.id, deck.id, rendered?.plainBackPreview]);
 
-  const playAudioUrl = useCallback(
-    (url: string) => {
+  const playAudioSequence = useCallback(
+    (urls: string[], index = 0) => {
+      if (index >= urls.length) {
+        setIsPlayingAudio(false);
+        return;
+      }
       try {
         if (audioRef.current) {
+          audioRef.current.onended = null;
           audioRef.current.pause();
         }
-        const audio = new Audio(url);
+        const audio = new Audio(urls[index]);
         audio.playbackRate = playbackRate;
         audioRef.current = audio;
         setIsPlayingAudio(true);
-        audio.onended = () => setIsPlayingAudio(false);
+        audio.onended = () => {
+          if (index + 1 < urls.length) {
+            playAudioSequence(urls, index + 1);
+          } else {
+            setIsPlayingAudio(false);
+          }
+        };
         audio.onerror = () => setIsPlayingAudio(false);
         audio.play().catch(() => setIsPlayingAudio(false));
       } catch {
@@ -185,12 +199,20 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
     [playbackRate],
   );
 
+  const playAudioUrl = useCallback(
+    (url: string) => playAudioSequence([url], 0),
+    [playAudioSequence],
+  );
+
   const playSideAudios = useCallback(
     (audios: RenderedAnkiAudio[]) => {
       if (audios.length === 0) return;
-      playAudioUrl(audios[0].url);
+      playAudioSequence(
+        audios.map((a) => a.url),
+        0,
+      );
     },
-    [playAudioUrl],
+    [playAudioSequence],
   );
 
   useEffect(() => {
@@ -217,50 +239,54 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
 
   const handleAnswer = useCallback(
     async (rating: AnkiRating) => {
-      if (!currentCard) return;
-      const durationMs = Math.max(200, Date.now() - cardStartedAtRef.current);
-      const res = await window.lumenApi.ankiAnswerCard(currentCard.id, rating, mode, durationMs);
-      const isCorrect = rating >= 2;
+      if (!currentCard || isAnsweringRef.current) return;
+      isAnsweringRef.current = true;
+      try {
+        const durationMs = Math.max(200, Date.now() - cardStartedAtRef.current);
+        const res = await window.lumenApi.ankiAnswerCard(currentCard.id, rating, mode, durationMs);
+        const isCorrect = rating >= 2;
 
-      setUndoStack((prev) => [
-        ...prev.slice(-19),
-        {
-          card: currentCard,
-          reviewId: res.reviewId,
-          previousSnapshot: res.previousSnapshot,
-          wasCorrect: isCorrect,
-        },
-      ]);
+        setUndoStack((prev) => [
+          ...prev.slice(-19),
+          {
+            card: currentCard,
+            reviewId: res.reviewId,
+            previousSnapshot: res.previousSnapshot,
+            wasCorrect: isCorrect,
+          },
+        ]);
 
-      setReviewedCount((c) => c + 1);
-      if (isCorrect) {
-        setCorrectCount((c) => c + 1);
-        setComboStreak((s) => {
-          const next = s + 1;
-          setBestCombo((b) => Math.max(b, next));
-          return next;
-        });
-      } else {
-        setComboStreak(0);
-      }
-
-      setQueue((prev) => {
-        const rest = prev.slice(1);
-        // In SRS mode, cards rated "Otra vez" (1) come back quickly in the same session!
-        if (mode === 'SRS' && rating === 1) {
-          const insertAt = Math.min(3, rest.length);
-          const nextQueue = [...rest];
-          nextQueue.splice(insertAt, 0, res.card);
-          return nextQueue;
+        setReviewedCount((c) => c + 1);
+        if (isCorrect) {
+          setCorrectCount((c) => c + 1);
+          setComboStreak((s) => {
+            const next = s + 1;
+            setBestCombo((b) => Math.max(b, next));
+            return next;
+          });
+        } else {
+          setComboStreak(0);
         }
-        return rest;
-      });
 
-      setRevealed(false);
-      setTypedInput('');
-      setSelectedQuizIdx(null);
-      cardStartedAtRef.current = Date.now();
-      onStatsChanged();
+        setQueue((prev) => {
+          const rest = prev.slice(1);
+          if (mode === 'SRS' && rating === 1) {
+            const insertAt = Math.min(3, rest.length);
+            const nextQueue = [...rest];
+            nextQueue.splice(insertAt, 0, res.card);
+            return nextQueue;
+          }
+          return rest;
+        });
+
+        setRevealed(false);
+        setTypedInput('');
+        setSelectedQuizIdx(null);
+        cardStartedAtRef.current = Date.now();
+        onStatsChanged();
+      } finally {
+        isAnsweringRef.current = false;
+      }
     },
     [currentCard, mode, onStatsChanged],
   );
@@ -310,6 +336,20 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
+    // 0. Intercept links safely so clicking <a href="..."> never navigates LumenPDF window
+    const anchor = target.closest<HTMLAnchorElement>('a[href]');
+    if (anchor) {
+      const href = anchor.getAttribute('href') || '';
+      if (!href.startsWith('#')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (href.startsWith('https://')) {
+          window.lumenApi.openExternal(href);
+        }
+        return;
+      }
+    }
+
     // 1. Inline audio pill button
     const audioBtn = target.closest<HTMLElement>('.lumen-audio-pill');
     if (audioBtn) {
@@ -339,7 +379,7 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
       return;
     }
 
-    // 3. Click any image to zoom in fullscreen lightbox
+    // 3. Click any image or SVG diagram to zoom in fullscreen lightbox
     if (target.tagName === 'IMG') {
       const src = (target as HTMLImageElement).src;
       if (src) {
@@ -347,18 +387,31 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
         setZoomScale(1);
         setZoomImageSrc(src);
       }
+      return;
+    }
+
+    const svgEl = target.closest<SVGSVGElement>('svg');
+    if (svgEl) {
+      e.stopPropagation();
+      const serialized = new XMLSerializer().serializeToString(svgEl);
+      const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+      setZoomScale(1);
+      setZoomImageSrc(dataUrl);
     }
   };
 
   // Keyboard shortcuts
   useEffect(() => {
+    if (!shortcutsEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (zoomImageSrc) {
         if (e.key === 'Escape') setZoomImageSrc(null);
         return;
       }
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
+      if (document.querySelector('.modal-backdrop')) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(targetEl?.isContentEditable);
 
       if (inInput) {
         if (e.key === 'Enter' && !revealed && currentCard) {
@@ -410,6 +463,7 @@ export const AnkiStudyView: React.FC<AnkiStudyViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    shortcutsEnabled,
     zoomImageSrc,
     currentCard,
     revealed,

@@ -1,10 +1,13 @@
 {
   "name": "lumen-pdf-desktop",
   "productName": "LumenPDF",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "author": "carrub-py",
   "description": "LumenPDF Desktop — Lector, anotador de PDFs y estudio interactivo de mazos Anki (.apkg/.colpkg) para Windows",
   "main": "dist-electron/main.cjs",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "vite",
     "build:renderer": "vite build",
@@ -50,7 +53,8 @@
       "dist/**/*",
       "dist-electron/**/*",
       "build/icon.png",
-      "build/icon.ico"
+      "build/icon.ico",
+      "!node_modules/**/*"
     ],
     "fileAssociations": [
       {
@@ -91,6 +95,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "LumenPDF",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
       "artifactName": "LumenPDF-v${version}-Windows-x64-Setup.${ext}"
     }
   }

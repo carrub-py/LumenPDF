@@ -18,9 +18,9 @@ Descargá la última versión compilada desde **[Releases](https://github.com/ca
 
 | Plataforma | Archivo | Notas |
 | --- | --- | --- |
-| **Android (APK Universal)** | `LumenPDF-v2.5.0-Android-Universal.apk` | Android 6.0 – 16 (`minSdk 23`), celulares y tablets (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) |
-| **Windows PC (Instalador)** | `LumenPDF-v2.5.0-Windows-x64-Setup.exe` | Windows 10 / 11 (x64) — instala con accesos directos y asociación `.pdf`, `.apkg`, `.colpkg` |
-| **Windows PC (Portable)** | `LumenPDF-v2.5.0-Windows-x64-Portable.zip` | Sin instalación — descomprimir y abrir `LumenPDF.exe` |
+| **Android (APK Universal)** | `LumenPDF-v2.5.1-Android-Universal.apk` | Android 6.0 – 16 (`minSdk 23`), celulares y tablets (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) |
+| **Windows PC (Instalador)** | `LumenPDF-v2.5.1-Windows-x64-Setup.exe` | Windows 10 / 11 (x64) — instala con accesos directos y asociación `.pdf`, `.apkg`, `.colpkg` |
+| **Windows PC (Portable)** | `LumenPDF-v2.5.1-Windows-x64-Portable.zip` | Sin instalación — descomprimir y abrir `LumenPDF.exe` |
 
 ---
 
@@ -108,7 +108,7 @@ cd android
 El APK generado queda en `android/app/build/outputs/apk/release/app-release.apk`.
 
 ### Windows PC (`desktop/`)
-Requiere **Node.js 20+**.
+Requiere **Node.js 22.13+** (para `node:sqlite` nativo).
 
 ```bash
 cd desktop
@@ -117,10 +117,10 @@ npm run typecheck
 npm test
 npm run pack:win:all
 ```
-Genera el instalador `desktop/dist-app/LumenPDF-v2.3.0-Windows-x64-Setup.exe` y la versión portable en `desktop/dist-app/win-unpacked/LumenPDF.exe`.
+Genera el instalador `desktop/dist-app/LumenPDF-v2.5.1-Windows-x64-Setup.exe` y la versión portable en `desktop/dist-app/win-unpacked/LumenPDF.exe`.
 
 ### Publicar una nueva versión automáticamente (GitHub Releases)
-Cada vez que subís un tag `v*` (por ejemplo `git tag -a v2.3.0 -m "v2.3.0" && git push origin main --tags`), el workflow [release.yml](.github/workflows/release.yml) compila y prueba Android + Windows PC y publica el Release automáticamente con el APK, el instalador `.exe`, el `.zip` portable y `SHA256SUMS.txt`.
+Cada vez que subís un tag `v*` (por ejemplo `git tag -a v2.5.1 -m "v2.5.1" && git push origin main --tags`), el workflow [release.yml](.github/workflows/release.yml) compila y prueba Android + Windows PC y publica el Release automáticamente con el APK, el instalador `.exe`, el `.zip` portable y `SHA256SUMS.txt`.
 
 *(Opcional — muy recomendado para actualizaciones sin desinstalar en Android: corré `android/scripts/generate-keystore.ps1` una sola vez para generar tu firma fija y cargá los 4 secrets `LUMEN_KEYSTORE_BASE64`, `LUMEN_KEYSTORE_PASSWORD`, `LUMEN_KEY_ALIAS` y `LUMEN_KEY_PASSWORD` en Settings → Secrets).*
 

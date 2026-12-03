@@ -4,6 +4,8 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 export interface DetectedCloudFolder {
   provider: 'Google Drive' | 'OneDrive';
@@ -172,6 +174,9 @@ export function startWatchingSyncFolder(folderPath: string, getWindow: () => Bro
         }, 1800);
       }
     });
+    activeFolderWatcher.on('error', () => {
+      // Ignore disconnected cloud/network mount errors
+    });
   } catch {
     // Ignore watcher errors on network/virtual drives
   }
@@ -226,7 +231,7 @@ export function readSyncFolderRemote(folderPath: string): {
 export function writeSyncFolderMerged(
   folderPath: string,
   mergedJson: string,
-  pdfPathsToMirror: string[],
+  pdfPathsToMirror: Array<string | { filePath: string; title?: string }>,
 ): { mirroredCount: number } {
   fs.mkdirSync(folderPath, { recursive: true });
   const pdfsSub = path.join(folderPath, 'PDFs');
@@ -235,18 +240,27 @@ export function writeSyncFolderMerged(
   ignoreWatcherUntil = Date.now() + 3000;
 
   const jsonPath = path.join(folderPath, SYNC_JSON_NAME);
-  const tmpPath = `${jsonPath}.tmp`;
+  const tmpPath = `${jsonPath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, mergedJson, 'utf-8');
-  fs.renameSync(tmpPath, jsonPath);
+  try {
+    fs.renameSync(tmpPath, jsonPath);
+  } catch {
+    fs.copyFileSync(tmpPath, jsonPath);
+    fs.rmSync(tmpPath, { force: true });
+  }
 
   let mirroredCount = 0;
-  for (const src of pdfPathsToMirror) {
+  for (const item of pdfPathsToMirror) {
+    const src = typeof item === 'string' ? item : item.filePath;
+    const rawTitle = typeof item === 'string' ? '' : item.title || '';
     if (!src || !fs.existsSync(src)) continue;
     // Skip if already inside sync folder
     if (path.resolve(src).toLowerCase().startsWith(path.resolve(folderPath).toLowerCase())) continue;
-    const baseName = path.basename(src);
-    const dest = path.join(pdfsSub, baseName);
-    if (!fs.existsSync(dest)) {
+    const safeTitle = rawTitle
+      ? `${rawTitle.replace(/[<>:"/\\|?*]+/g, '_').replace(/\.pdf$/i, '').trim()}.pdf`
+      : path.basename(src);
+    const dest = path.join(pdfsSub, safeTitle);
+    if (!fs.existsSync(dest) && !fs.existsSync(path.join(pdfsSub, path.basename(src)))) {
       try {
         fs.copyFileSync(src, dest);
         mirroredCount++;
@@ -451,13 +465,20 @@ async function getValidAccessToken(): Promise<string> {
   return json.access_token;
 }
 
+function escapeDriveQuery(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
 async function findOrCreateDriveFolder(token: string, name: string, parentId?: string): Promise<string> {
-  const safeName = name.replace(/'/g, "\\'");
+  const safeName = escapeDriveQuery(name);
   const parentClause = parentId ? ` and '${parentId}' in parents` : " and 'root' in parents";
   const q = `mimeType='application/vnd.google-apps.folder' and name='${safeName}' and trashed=false${parentClause}`;
   const listResp = await fetch(`${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)`, {
     headers: { Authorization: `Bearer ${token}` },
   });
+  if (!listResp.ok) {
+    throw new Error(`Error consultando carpetas en Google Drive (HTTP ${listResp.status}).`);
+  }
   const listJson = (await listResp.json()) as { files?: Array<{ id: string }> };
   if (listJson.files && listJson.files[0]) {
     return listJson.files[0].id;
@@ -485,13 +506,54 @@ async function findOrCreateDriveFolder(token: string, name: string, parentId?: s
 }
 
 async function findDriveFileByName(token: string, name: string, parentId: string): Promise<string | null> {
-  const safeName = name.replace(/'/g, "\\'");
+  const safeName = escapeDriveQuery(name);
   const q = `name='${safeName}' and '${parentId}' in parents and trashed=false`;
   const resp = await fetch(`${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)`, {
     headers: { Authorization: `Bearer ${token}` },
   });
+  if (!resp.ok) return null;
   const json = (await resp.json()) as { files?: Array<{ id: string }> };
   return json.files?.[0]?.id || null;
+}
+
+async function uploadResumableFileToDrive(
+  token: string,
+  fileName: string,
+  parentId: string,
+  mimeType: string,
+  filePath: string,
+): Promise<string> {
+  const stat = fs.statSync(filePath);
+  const initResp = await fetch(`${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': mimeType,
+      'X-Upload-Content-Length': String(stat.size),
+    },
+    body: JSON.stringify({ name: fileName, parents: [parentId] }),
+  });
+  const uploadUrl = initResp.headers.get('location');
+  if (!initResp.ok || !uploadUrl) {
+    throw new Error(`No se pudo iniciar subida resumible de ${fileName} en Google Drive.`);
+  }
+  const stream = fs.createReadStream(filePath);
+  const putResp = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': mimeType,
+      'Content-Length': String(stat.size),
+    },
+    body: Readable.toWeb(stream) as ReadableStream,
+    // @ts-expect-error Node 22 fetch streaming body option
+    duplex: 'half',
+  });
+  const json = (await putResp.json()) as { id?: string; error?: { message?: string } };
+  if (!putResp.ok || !json.id) {
+    throw new Error(json.error?.message || `Error subiendo ${fileName} a Google Drive.`);
+  }
+  return json.id;
 }
 
 async function uploadMultipartToDrive(
@@ -571,15 +633,15 @@ export async function googleDrivePull(
       const dlResp = await fetch(`${DRIVE_API_BASE}/files/${f.id}?alt=media`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!dlResp.ok) continue;
-      const buf = Buffer.from(await dlResp.arrayBuffer());
+      if (!dlResp.ok || !dlResp.body) continue;
       const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '_')}_${f.id.slice(0, 6)}.pdf`;
       const destPath = path.join(managedDir, safeFile);
-      fs.writeFileSync(destPath, buf);
+      await pipeline(Readable.fromWeb(dlResp.body as never), fs.createWriteStream(destPath));
+      const stat = fs.statSync(destPath);
       downloadedPdfs.push({
         filePath: destPath,
         title: cleanTitle,
-        fileSizeBytes: buf.byteLength,
+        fileSizeBytes: stat.size,
       });
     }
   }
@@ -590,7 +652,7 @@ export async function googleDrivePull(
 export async function googleDrivePush(
   folderName: string,
   mergedJson: string,
-  pdfPathsToUpload: string[],
+  pdfPathsToUpload: Array<string | { filePath: string; title?: string }>,
 ): Promise<{ uploadedPdfCount: number }> {
   const token = await getValidAccessToken();
   const rootFolderId = await findOrCreateDriveFolder(token, folderName || 'LumenPDF Sync');
@@ -608,13 +670,47 @@ export async function googleDrivePush(
   let uploadedPdfCount = 0;
   if (pdfPathsToUpload.length > 0) {
     const pdfsFolderId = await findOrCreateDriveFolder(token, 'PDFs', rootFolderId);
-    for (const filePath of pdfPathsToUpload) {
+    // Fetch existing PDF titles in Drive once to avoid N queries + prevent re-uploading suffixed local copies!
+    const existingRemoteTitles = new Set<string>();
+    const listQ = `'${pdfsFolderId}' in parents and mimeType='application/pdf' and trashed=false`;
+    const listResp = await fetch(
+      `${DRIVE_API_BASE}/files?q=${encodeURIComponent(listQ)}&fields=files(id,name)&pageSize=500`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (listResp.ok) {
+      const listJson = (await listResp.json()) as { files?: Array<{ name: string }> };
+      for (const rf of listJson.files || []) {
+        existingRemoteTitles.add(rf.name.replace(/\.pdf$/i, '').trim().toLowerCase());
+        existingRemoteTitles.add(rf.name.trim().toLowerCase());
+      }
+    }
+
+    for (const item of pdfPathsToUpload) {
+      const filePath = typeof item === 'string' ? item : item.filePath;
+      const docTitle = typeof item === 'string' ? '' : item.title || '';
       if (!filePath || !fs.existsSync(filePath)) continue;
-      const fileName = path.basename(filePath);
-      const alreadyExists = await findDriveFileByName(token, fileName, pdfsFolderId);
-      if (alreadyExists) continue;
-      const buf = fs.readFileSync(filePath);
-      await uploadMultipartToDrive(token, null, fileName, pdfsFolderId, 'application/pdf', buf);
+      const baseNoExt = path.parse(filePath).name;
+      // Strip auto-generated 6..9 char download/wifi suffixes when matching against Drive titles
+      const strippedTitle = (docTitle || baseNoExt.replace(/_[a-zA-Z0-9]{6,9}$/, '')).trim();
+      const canonicalName = `${strippedTitle.replace(/[<>:"/\\|?*]+/g, '_') || baseNoExt}.pdf`;
+
+      if (
+        existingRemoteTitles.has(strippedTitle.toLowerCase()) ||
+        existingRemoteTitles.has(baseNoExt.toLowerCase()) ||
+        existingRemoteTitles.has(canonicalName.toLowerCase()) ||
+        existingRemoteTitles.has(path.basename(filePath).toLowerCase())
+      ) {
+        continue;
+      }
+
+      const stat = fs.statSync(filePath);
+      if (stat.size > 4 * 1024 * 1024) {
+        await uploadResumableFileToDrive(token, canonicalName, pdfsFolderId, 'application/pdf', filePath);
+      } else {
+        const buf = fs.readFileSync(filePath);
+        await uploadMultipartToDrive(token, null, canonicalName, pdfsFolderId, 'application/pdf', buf);
+      }
+      existingRemoteTitles.add(strippedTitle.toLowerCase());
       uploadedPdfCount++;
     }
   }

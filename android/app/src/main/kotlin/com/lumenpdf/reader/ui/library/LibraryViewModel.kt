@@ -540,14 +540,13 @@ class LibraryViewModel(
         // 3. Apply merged annotations/progress now that downloaded PDFs exist in SQLite!
         val restored = repository.applyRemoteBackupJson(exchange.mergedBackupJson)
 
-        // 4. Upload local Android PDFs missing on PC (when doing full sync)
+        // 4. Upload local Android PDFs missing on PC (when doing full sync) via zero-OOM streaming
         if (syncPdfsBothWays && handoffFromPcOpenDoc == null) {
           val remoteTitlesLower = exchange.remoteDocuments.map { it.title.trim().lowercase() }.toSet()
           for (localDoc in localDocsBefore) {
             if (localDoc.title.startsWith("Guía rápida de LumenPDF")) continue
             if (remoteTitlesLower.contains(localDoc.title.trim().lowercase())) continue
-            val bytes = repository.readDocumentPdfBytes(localDoc) ?: continue
-            val up = WifiSyncClient.uploadPdfBytes(cleanHost, port, cleanPin, localDoc.title, bytes)
+            val up = repository.uploadDocumentToWifiPeer(cleanHost, port, cleanPin, localDoc)
             if (up.isSuccess) uploadedCount++
           }
         }
@@ -594,18 +593,14 @@ class LibraryViewModel(
     viewModelScope.launch {
       isSyncingWifi.value = true
       try {
-        val bytes = repository.readDocumentPdfBytes(doc)
-        if (bytes != null) {
-          WifiSyncClient.uploadPdfBytes(
-            host = host,
-            port = port,
-            pin = pin,
-            title = doc.title,
-            pdfBytes = bytes,
-            openOnPc = false,
-            pageIndex = doc.currentPage,
-          )
-        }
+        repository.uploadDocumentToWifiPeer(
+          host = host,
+          port = port,
+          pin = pin,
+          document = doc,
+          openOnPc = false,
+          pageIndex = doc.currentPage,
+        )
         val localJson = repository.buildCurrentBackupJson()
         WifiSyncClient.syncBidirectionally(host, port, pin, localJson).onSuccess { ex ->
           repository.applyRemoteBackupJson(ex.mergedBackupJson)

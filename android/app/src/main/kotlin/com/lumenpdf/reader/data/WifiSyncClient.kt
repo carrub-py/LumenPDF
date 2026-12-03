@@ -2,6 +2,7 @@ package com.lumenpdf.reader.data
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
@@ -172,6 +173,9 @@ object WifiSyncClient {
         if (code == 401) {
           throw IllegalStateException("PIN incorrecto. Revisá el código de 4 dígitos en LumenPDF PC.")
         }
+        if (code == 429) {
+          throw IllegalStateException("Demasiados intentos de PIN. Esperá un minuto e intentá de nuevo.")
+        }
         if (code !in 200..299) {
           throw IllegalStateException(extractError(body) ?: "Error HTTP $code sincronizando por Wi-Fi.")
         }
@@ -204,17 +208,23 @@ object WifiSyncClient {
   ): Result<File> = withContext(Dispatchers.IO) {
     runCatching {
       val encodedTitle = URLEncoder.encode(title, "UTF-8")
-      val conn = openConnection("http://$host:$port/api/pdf?title=$encodedTitle", "GET", pin = pin, timeoutMs = 30_000)
+      val conn = openConnection("http://$host:$port/api/pdf?title=$encodedTitle", "GET", pin = pin, timeoutMs = 120_000)
       try {
         val code = conn.responseCode
         if (code == 401) throw IllegalStateException("PIN incorrecto.")
+        if (code == 429) throw IllegalStateException("Demasiados intentos de PIN. Esperá un minuto.")
         if (code !in 200..299) {
           throw IllegalStateException("No se pudo descargar \"$title\" desde la PC (HTTP $code).")
         }
-        conn.inputStream.use { input ->
-          FileOutputStream(destFile).use { out ->
-            input.copyTo(out, bufferSize = 64 * 1024)
+        try {
+          conn.inputStream.use { input ->
+            FileOutputStream(destFile).use { out ->
+              input.copyTo(out, bufferSize = 64 * 1024)
+            }
           }
+        } catch (err: Throwable) {
+          runCatching { destFile.delete() }
+          throw err
         }
         destFile
       } finally {
@@ -223,38 +233,54 @@ object WifiSyncClient {
     }
   }
 
-  suspend fun uploadPdfBytes(
+  /**
+   * Streams a PDF directly from disk / ContentResolver over HTTP in 64 KB chunks
+   * without allocating the entire PDF in Android heap memory (zero OOM on large books!).
+   */
+  suspend fun uploadPdfStream(
     host: String,
     port: Int,
     pin: String,
     title: String,
-    pdfBytes: ByteArray,
+    knownLength: Long,
+    openStream: () -> InputStream?,
     openOnPc: Boolean = false,
     pageIndex: Int = 0,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
-      val encodedTitle = URLEncoder.encode(title, "UTF-8")
-      val openFlag = if (openOnPc) "&open=1&page=$pageIndex" else ""
-      val conn = openConnection(
-        "http://$host:$port/api/pdf?title=$encodedTitle$openFlag",
-        "POST",
-        pin = pin,
-        timeoutMs = 30_000,
-      )
-      try {
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/pdf")
-        conn.setFixedLengthStreamingMode(pdfBytes.size)
-        conn.outputStream.use { it.write(pdfBytes) }
+      val input = openStream()
+        ?: throw IllegalStateException("No se pudo abrir el archivo local de \"$title\".")
+      input.use { source ->
+        val encodedTitle = URLEncoder.encode(title, "UTF-8")
+        val openFlag = if (openOnPc) "&open=1&page=$pageIndex" else ""
+        val conn = openConnection(
+          "http://$host:$port/api/pdf?title=$encodedTitle$openFlag",
+          "POST",
+          pin = pin,
+          timeoutMs = 120_000,
+        )
+        try {
+          conn.doOutput = true
+          conn.setRequestProperty("Content-Type", "application/pdf")
+          if (knownLength > 0L) {
+            conn.setFixedLengthStreamingMode(knownLength)
+          } else {
+            conn.setChunkedStreamingMode(64 * 1024)
+          }
+          conn.outputStream.use { out ->
+            source.copyTo(out, bufferSize = 64 * 1024)
+          }
 
-        val code = conn.responseCode
-        val body = readStreamText(conn, code)
-        if (code == 401) throw IllegalStateException("PIN incorrecto.")
-        if (code !in 200..299) {
-          throw IllegalStateException(extractError(body) ?: "Error subiendo \"$title\" a la PC (HTTP $code).")
+          val code = conn.responseCode
+          val body = readStreamText(conn, code)
+          if (code == 401) throw IllegalStateException("PIN incorrecto.")
+          if (code == 429) throw IllegalStateException("Demasiados intentos de PIN. Esperá un minuto.")
+          if (code !in 200..299) {
+            throw IllegalStateException(extractError(body) ?: "Error subiendo \"$title\" a la PC (HTTP $code).")
+          }
+        } finally {
+          conn.disconnect()
         }
-      } finally {
-        conn.disconnect()
       }
     }
   }

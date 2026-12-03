@@ -5,6 +5,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.PushbackInputStream
 import java.nio.charset.StandardCharsets
@@ -38,7 +39,14 @@ object AnkiProtobuf {
     destFile: File,
     zstdWrap: (InputStream) -> InputStream,
   ) {
-    val pb = PushbackInputStream(input, 4)
+    // Shield the underlying stream (e.g. ZipInputStream) so closing ZstdInputStream after an entry
+    // releases native ZSTD_DStream memory without closing the whole archive stream!
+    val nonClosing = object : FilterInputStream(input) {
+      override fun close() {
+        // Intentionally no-op: caller owns underlying stream lifecycle
+      }
+    }
+    val pb = PushbackInputStream(nonClosing, 4)
     val header = ByteArray(4)
     var readTotal = 0
     while (readTotal < 4) {
@@ -51,13 +59,24 @@ object AnkiProtobuf {
     }
 
     val isZstd = isZstdMagic(header, readTotal)
-    val source: InputStream = if (isZstd) zstdWrap(pb) else pb
     val buffer = ByteArray(64 * 1024)
-    FileOutputStream(destFile).use { out ->
-      while (true) {
-        val n = source.read(buffer)
-        if (n <= 0) break
-        out.write(buffer, 0, n)
+    if (isZstd) {
+      zstdWrap(pb).use { source ->
+        FileOutputStream(destFile).use { out ->
+          while (true) {
+            val n = source.read(buffer)
+            if (n <= 0) break
+            out.write(buffer, 0, n)
+          }
+        }
+      }
+    } else {
+      FileOutputStream(destFile).use { out ->
+        while (true) {
+          val n = pb.read(buffer)
+          if (n <= 0) break
+          out.write(buffer, 0, n)
+        }
       }
     }
   }

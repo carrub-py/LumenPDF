@@ -103,6 +103,7 @@ interface ReaderPaneProps {
   documentRecord: PdfDocumentRecord;
   isPrimaryPane: boolean;
   isSplitActive: boolean;
+  shortcutsEnabled?: boolean;
   preferences: ReaderPreferences;
   savedSignature: SavedSignature | null;
   handoffTargetPage?: number | null;
@@ -131,6 +132,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   documentRecord,
   isPrimaryPane,
   isSplitActive,
+  shortcutsEnabled = true,
   preferences,
   savedSignature,
   handoffTargetPage,
@@ -728,12 +730,14 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     }
   }, [handoffTargetPage, loading, pdfDoc]);
 
-  // Keyboard shortcuts (active on primary pane when not typing in an input)
+  // Keyboard shortcuts (active on focused primary pane when no modal is open and not typing in an input)
   useEffect(() => {
-    if (!isPrimaryPane) return;
+    if (!isPrimaryPane || !shortcutsEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+      if (document.querySelector('.modal-backdrop')) return;
 
       if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -804,6 +808,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isPrimaryPane,
+    shortcutsEnabled,
     handleUndo,
     handleRedo,
     handleFitToWidth,

@@ -13,11 +13,13 @@ import com.lumenpdf.reader.model.ContentCropInsets
 import com.lumenpdf.reader.model.PageDimension
 import com.lumenpdf.reader.model.PdfDocumentRecord
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,7 +48,20 @@ class PdfRenderEngine private constructor(
 
   val pageCount: Int = renderer.pageCount
 
-  private val pageDimensionCache = HashMap<Int, PageDimension>()
+  private val pageDimensionCache = ConcurrentHashMap<Int, PageDimension>()
+
+  /**
+   * Returns a [PdfDocumentRecord] pointing to the decrypted temp file when this PDF was unlocked
+   * with a password, allowing TOC, Search, TTS, and Annotated PDF Export to work seamlessly!
+   */
+  fun effectiveDocument(original: PdfDocumentRecord): PdfDocumentRecord {
+    val dec = tempDecryptedFile
+    return if (dec != null && dec.exists()) {
+      original.copy(localCopyPath = dec.absolutePath)
+    } else {
+      original
+    }
+  }
 
   private val isLowMemoryHeap: Boolean = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)) < 260L
 
@@ -209,6 +224,7 @@ class PdfRenderEngine private constructor(
     }
   }
 
+  @Synchronized
   override fun close() {
     if (closed) return
     closed = true
@@ -266,7 +282,7 @@ class PdfRenderEngine private constructor(
       try {
         stream.use { input ->
           val pdDoc = try {
-            PDDocument.load(input, password)
+            PDDocument.load(input, password, MemoryUsageSetting.setupTempFileOnly())
           } catch (_: Throwable) {
             throw PdfPasswordRequiredException("Contraseña incorrecta. Probá nuevamente.")
           }

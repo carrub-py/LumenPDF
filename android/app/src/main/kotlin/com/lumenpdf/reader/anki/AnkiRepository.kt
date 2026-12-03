@@ -5,7 +5,6 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.URLDecoder
 
 class AnkiRepository(
   context: Context,
@@ -95,12 +94,12 @@ class AnkiRepository(
   fun resolveMediaFromUrl(urlString: String): Pair<File, String>? {
     val parsed = runCatching { Uri.parse(urlString) }.getOrNull() ?: return null
     if (parsed.host != AnkiTemplateEngine.MEDIA_HOST) return null
+    // Note: android.net.Uri.pathSegments already decodes %XX once! Do NOT double-decode with URLDecoder
+    // or literal '+' (e.g. "C++.png") and '%20' filenames would be corrupted.
     val segs = parsed.pathSegments
     if (segs.size < 3 || segs[0] != "media") return null
-    val importId = runCatching { URLDecoder.decode(segs[1], "UTF-8") }.getOrDefault(segs[1])
-    val filename = segs.drop(2).joinToString("/") { s ->
-      runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
-    }
+    val importId = segs[1]
+    val filename = segs.drop(2).joinToString("/")
     val file = dbHelper.resolveMediaFile(importId, filename) ?: return null
     return file to guessMimeType(filename)
   }

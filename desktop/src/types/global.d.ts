@@ -95,7 +95,7 @@ export interface LumenDesktopBridge {
   writeSyncFolder: (
     folderPath: string,
     mergedJson: string,
-    pdfPathsToMirror: string[],
+    pdfPathsToMirror: Array<string | { filePath: string; title?: string }>,
   ) => Promise<{ mirroredCount: number }>;
   googleDriveStatus: () => Promise<GoogleDriveAuthStatus>;
   googleDriveConnect: (clientId: string, clientSecret: string) => Promise<GoogleDriveAuthStatus>;
@@ -107,7 +107,7 @@ export interface LumenDesktopBridge {
   googleDrivePush: (
     folderName: string,
     mergedJson: string,
-    pdfPathsToUpload: string[],
+    pdfPathsToUpload: Array<string | { filePath: string; title?: string }>,
   ) => Promise<{ uploadedPdfCount: number }>;
   openExternal: (url: string) => Promise<boolean>;
   onSyncFolderChanged: (callback: (folderPath: string) => void) => () => void;

@@ -5,16 +5,17 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.provider.OpenableColumns
-import com.github.luben.zstd.ZstdInputStream
+import com.github.luben.zstd.RecyclingBufferPool
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.UUID
 import java.util.zip.ZipInputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -106,9 +107,11 @@ class AnkiImporter(
             val baseName = rawName.substringAfterLast('/')
             when {
               baseName == "collection.anki21b" -> {
-                // Stream-decompress zstd straight to sqlite file on disk (ZERO RAM bloat!)
+                // Stream-decompress zstd straight to sqlite file on disk (ZERO RAM bloat & no FinalizerDaemon races!)
                 val outSqlite = File(tmpDir, "collection_21b.sqlite")
-                AnkiProtobuf.streamCopyAutoDecompressZstd(zis, outSqlite) { ZstdInputStream(it) }
+                AnkiProtobuf.streamCopyAutoDecompressZstd(zis, outSqlite) {
+                  ZstdInputStreamNoFinalizer(it, RecyclingBufferPool.INSTANCE)
+                }
                 dbAnki21bFile = outSqlite
               }
               baseName == "collection.anki21" -> {
@@ -128,7 +131,9 @@ class AnkiImporter(
               }
               rawName.all { it.isDigit() } -> {
                 val out = File(mediaDir, "$rawName.bin")
-                AnkiProtobuf.streamCopyAutoDecompressZstd(zis, out) { ZstdInputStream(it) }
+                AnkiProtobuf.streamCopyAutoDecompressZstd(zis, out) {
+                  ZstdInputStreamNoFinalizer(it, RecyclingBufferPool.INSTANCE)
+                }
                 extractedMediaKeys.add(rawName)
               }
             }
@@ -153,10 +158,13 @@ class AnkiImporter(
         }
       }
 
+      val f21b = dbAnki21bFile
+      val f21 = dbAnki21File
+      val f2 = dbAnki2File
       val (formatVersion, sqliteFile) = when {
-        dbAnki21bFile != null && dbAnki21bFile!!.exists() -> "MODERN_V18_ZSTD" to dbAnki21bFile!!
-        dbAnki21File != null && dbAnki21File!!.exists() -> "LEGACY_V11" to dbAnki21File!!
-        dbAnki2File != null && dbAnki2File!!.exists() -> "LEGACY_V11" to dbAnki2File!!
+        f21b != null && f21b.exists() -> "MODERN_V18_ZSTD" to f21b
+        f21 != null && f21.exists() -> "LEGACY_V11" to f21
+        f2 != null && f2.exists() -> "LEGACY_V11" to f2
         else -> throw IllegalArgumentException(
           "El archivo no contiene una base de datos de Anki válida (collection.anki2 / anki21 / anki21b).",
         )
@@ -165,7 +173,9 @@ class AnkiImporter(
       // Parse media manifest (JSON or Zstd Protobuf)
       val mediaMap = LinkedHashMap<String, String>()
       mediaManifestFile?.takeIf { it.exists() }?.let { mf ->
-        val parsed = AnkiProtobuf.parseMediaManifest(mf.readBytes()) { ZstdInputStream(it) }
+        val parsed = AnkiProtobuf.parseMediaManifest(mf.readBytes()) {
+          ZstdInputStreamNoFinalizer(it, RecyclingBufferPool.INSTANCE)
+        }
         for ((k, v) in parsed) {
           if (extractedMediaKeys.contains(k)) {
             mediaMap[k] = v
@@ -402,8 +412,15 @@ class AnkiImporter(
         if (cur.moveToFirst()) totalCardsInPkg = cur.getInt(0)
       }
 
+      val cardColumns = HashSet<String>()
+      src.rawQuery("PRAGMA table_info(cards)", null).use { cur ->
+        while (cur.moveToNext()) cardColumns.add(cur.getString(1).orEmpty())
+      }
+      val hasOdid = "odid" in cardColumns
+      val resolvedDidExpr = if (hasOdid) "CASE WHEN c.odid > 0 THEN c.odid ELSE c.did END" else "c.did"
+
       val usedDeckIds = LinkedHashSet<String>()
-      src.rawQuery("SELECT did, COUNT(*) FROM cards GROUP BY did", null).use { cur ->
+      src.rawQuery("SELECT $resolvedDidExpr AS home_did, COUNT(*) FROM cards c GROUP BY home_did", null).use { cur ->
         while (cur.moveToNext()) {
           if (cur.getInt(1) > 0) usedDeckIds.add(cur.getString(0).orEmpty())
         }
@@ -534,29 +551,31 @@ class AnkiImporter(
       )
 
       val batchSize = 500
-      var offset = 0
+      var lastCardId = Long.MIN_VALUE
       var importedCards = 0
 
       try {
         while (true) {
           val sql = """
             SELECT
-              c.id, c.nid, c.did, c.ord, c.type, c.queue, c.due, c.ivl,
+              c.id, c.nid, $resolvedDidExpr AS home_did, c.ord, c.type, c.queue, c.due, c.ivl,
               c.factor, c.reps, c.lapses, c.flags,
               n.mid, n.flds, n.tags
             FROM cards c
             JOIN notes n ON n.id = c.nid
-            ORDER BY c.id
-            LIMIT $batchSize OFFSET $offset
+            WHERE c.id > ?
+            ORDER BY c.id ASC
+            LIMIT $batchSize
           """.trimIndent()
 
           var batchCount = 0
-          src.rawQuery(sql, null).use { cur ->
+          src.rawQuery(sql, arrayOf(lastCardId.toString())).use { cur ->
             if (!cur.moveToFirst()) return@use
             dest.beginTransaction()
             try {
               do {
                 batchCount++
+                lastCardId = cur.getLong(0)
                 val ankiDid = cur.getString(2).orEmpty()
                 val localDeckId = localDeckIdByAnkiId[ankiDid] ?: continue
                 val ankiMid = cur.getString(12).orEmpty()
@@ -587,8 +606,17 @@ class AnkiImporter(
                   }
                 }.take(1200).lowercase()
 
-                val answerSource = if (nt?.isCloze == true) rawFields.getOrNull(0).orEmpty() else rawFields.getOrNull(1) ?: rawFields.getOrNull(0).orEmpty()
-                val answerSnippet = AnkiTemplateEngine.stripHtmlToText(answerSource).take(180)
+                val cardOrd = cur.getInt(3)
+                val answerSnippet = if (nt?.isCloze == true) {
+                  val targetCloze = AnkiTemplateEngine.extractClozeTargetText(
+                    rawFields.getOrNull(0).orEmpty(),
+                    cardOrd + 1,
+                  )
+                  (targetCloze.ifBlank { AnkiTemplateEngine.stripHtmlToText(rawFields.getOrNull(0).orEmpty()) }).take(180)
+                } else {
+                  val answerSource = rawFields.getOrNull(1) ?: rawFields.getOrNull(0).orEmpty()
+                  AnkiTemplateEngine.stripHtmlToText(answerSource).take(180)
+                }
 
                 val ctype = cur.getInt(4)
                 val cqueue = cur.getInt(5)
@@ -602,20 +630,33 @@ class AnkiImporter(
                 var state = "NEW"
                 var dueAt = 0L
                 var intervalDays = 0.0
+                val normalizedIntervalDays = when {
+                  civl < 0 -> max(0.01, abs(civl) / 86_400.0)
+                  civl > 0 -> civl.toDouble()
+                  else -> 1.0
+                }
                 when (ctype) {
                   2 -> {
                     state = "REVIEW"
-                    intervalDays = max(1, civl).toDouble()
-                    dueAt = if (cdue in 1L..99_999L) (colCrtSec + cdue * 86_400L) * 1000L else now
+                    intervalDays = normalizedIntervalDays
+                    dueAt = if (cdue in 0L..99_999L) (colCrtSec + cdue * 86_400L) * 1000L else now
                   }
                   1 -> {
                     state = "LEARNING"
-                    dueAt = if (cdue > 1_000_000_000L) cdue * 1000L else now
+                    dueAt = when {
+                      cqueue == 3 && cdue in 0L..99_999L -> (colCrtSec + cdue * 86_400L) * 1000L
+                      cdue > 1_000_000_000L -> cdue * 1000L
+                      else -> now
+                    }
                   }
                   3 -> {
                     state = "RELEARNING"
-                    intervalDays = max(1, civl).toDouble()
-                    dueAt = if (cdue > 1_000_000_000L) cdue * 1000L else now
+                    intervalDays = normalizedIntervalDays
+                    dueAt = when {
+                      cqueue == 3 && cdue in 0L..99_999L -> (colCrtSec + cdue * 86_400L) * 1000L
+                      cdue > 1_000_000_000L -> cdue * 1000L
+                      else -> now
+                    }
                   }
                 }
                 val easeFactor = if (cfactor >= 1300) min(3.5, cfactor / 1000.0) else 2.5
@@ -626,7 +667,7 @@ class AnkiImporter(
                 cardStmt.bindString(3, localDeckId)
                 cardStmt.bindString(4, localNtId)
                 cardStmt.bindString(5, cur.getString(1).orEmpty())
-                cardStmt.bindLong(6, cur.getInt(3).toLong())
+                cardStmt.bindLong(6, cardOrd.toLong())
                 cardStmt.bindString(7, fieldsObj.toString())
                 cardStmt.bindString(8, tagsClean)
                 cardStmt.bindString(9, searchText)
@@ -637,7 +678,7 @@ class AnkiImporter(
                 cardStmt.bindDouble(14, easeFactor)
                 cardStmt.bindLong(15, creps.toLong())
                 cardStmt.bindLong(16, clapses.toLong())
-                cardStmt.bindLong(17, if (cflags > 0) 1L else 0L)
+                cardStmt.bindLong(17, if ((cflags and 0x07) > 0) 1L else 0L)
                 cardStmt.bindLong(18, if (cqueue == -1) 1L else 0L)
                 cardStmt.bindLong(19, now)
                 cardStmt.executeInsert()
@@ -649,7 +690,6 @@ class AnkiImporter(
             }
           }
 
-          offset += batchCount
           onProgress(importedCards, totalCardsInPkg)
           if (batchCount < batchSize) break
         }

@@ -64,6 +64,7 @@ class AnkiStudyViewModel(
 
   private val undoStack = ArrayDeque<StudyUndoEntry>()
   private var cardStartedMs = System.currentTimeMillis()
+  private var isAnswering = false
 
   init {
     loadQueue(initialMode)
@@ -147,12 +148,15 @@ class AnkiStudyViewModel(
   }
 
   fun answerCurrent(rating: Int) {
+    if (isAnswering) return
     val st = _uiState.value
     val card = st.currentCard ?: return
     val durationMs = (System.currentTimeMillis() - cardStartedMs).coerceAtLeast(200L)
+    isAnswering = true
 
     viewModelScope.launch {
-      val outcome = repository.answerCard(card.id, rating, st.mode, durationMs) ?: return@launch
+      try {
+        val outcome = repository.answerCard(card.id, rating, st.mode, durationMs) ?: return@launch
       val isCorrect = rating >= 2
       if (undoStack.size >= 20) undoStack.removeFirst()
       undoStack.addLast(
@@ -195,6 +199,9 @@ class AnkiStudyViewModel(
           bestCombo = maxOf(it.bestCombo, nextCombo),
           canUndo = undoStack.isNotEmpty(),
         )
+      }
+      } finally {
+        isAnswering = false
       }
     }
   }

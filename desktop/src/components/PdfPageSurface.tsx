@@ -105,19 +105,35 @@ export const PdfPageSurface: React.FC<PdfPageSurfaceProps> = ({
     return () => registerPageEl?.(pageIndex, null);
   }, [pageIndex, registerPageEl]);
 
-  // Lazy visibility observer so huge PDFs stay ultra-fast & low RAM
+  // Virtualized visibility observer: renders nearby pages & releases off-screen 20MB canvas bitmaps on long books
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) setIsVisible(true);
+        const entry = entries[0];
+        if (!entry) return;
+        setIsVisible(entry.isIntersecting);
       },
-      { rootMargin: '650px 0px' },
+      { rootMargin: '1600px 0px' },
     );
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
+
+  // Reclaim GPU/RAM canvas bitmap & TextLayer DOM when scrolled far off-screen
+  useEffect(() => {
+    if (isVisible) return;
+    const canvas = pdfCanvasRef.current;
+    if (canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
+    const tlDiv = textLayerRef.current;
+    if (tlDiv) {
+      tlDiv.innerHTML = '';
+    }
+  }, [isVisible]);
 
   // Render PDF page bitmap + native selectable text layer
   useEffect(() => {

@@ -2,9 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import * as yauzl from 'yauzl';
+import { Decompress as ZstdStreamingDecompress } from 'fzstd';
 import {
   isZstdBuffer,
-  maybeDecompressZstd,
   parseAnkiMediaManifest,
   parseNotetypeConfigProto,
   parseTemplateConfigProto,
@@ -461,12 +461,10 @@ export class AnkiStore {
           stage: 'PARSING',
           fileName,
           percent: 62,
-          message: 'Descomprimiendo base moderna Anki (zstd)…',
+          message: 'Descomprimiendo base moderna Anki en streaming (zstd)…',
         });
-        const compressed = fs.readFileSync(dbAnki21bPath);
-        const decompressed = maybeDecompressZstd(compressed);
         finalSqlitePath = path.join(tmpDir, 'collection_decompressed.sqlite');
-        fs.writeFileSync(finalSqlitePath, decompressed);
+        await this.streamDecompressZstdFile(dbAnki21bPath, finalSqlitePath);
         fs.rmSync(dbAnki21bPath, { force: true });
       } else if (dbAnki21Path && fs.existsSync(dbAnki21Path)) {
         finalSqlitePath = dbAnki21Path;
@@ -674,6 +672,10 @@ export class AnkiStore {
     });
   }
 
+  private streamDecompressZstdFile(srcPath: string, destPath: string): Promise<void> {
+    return this.writeMediaEntryStream(fs.createReadStream(srcPath), destPath);
+  }
+
   private writeMediaEntryStream(
     readStream: NodeJS.ReadableStream,
     targetPath: string,
@@ -682,7 +684,7 @@ export class AnkiStore {
       let decided = false;
       let isZstd = false;
       let headerBuf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-      const zstdChunks: Buffer<ArrayBufferLike>[] = [];
+      let zstdStream: ZstdStreamingDecompress | null = null;
       let writeStream: fs.WriteStream | null = null;
       let settled = false;
 
@@ -697,51 +699,70 @@ export class AnkiStore {
         reject(err);
       };
 
-      const startRawPipe = (initial: Buffer<ArrayBufferLike>) => {
-        writeStream = fs.createWriteStream(targetPath);
-        writeStream.on('error', doneErr);
-        writeStream.on('finish', () => {
-          if (!settled) {
-            settled = true;
-            resolve();
-          }
-        });
-        if (initial.length > 0) {
-          writeStream.write(initial);
+      const ensureWriteStream = () => {
+        if (!writeStream) {
+          writeStream = fs.createWriteStream(targetPath);
+          writeStream.on('error', doneErr);
+          writeStream.on('finish', () => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          });
+        }
+        return writeStream;
+      };
+
+      const writeWithBackpressure = (outChunk: Uint8Array) => {
+        const ws = ensureWriteStream();
+        if (!ws.write(outChunk)) {
+          readStream.pause();
+          ws.once('drain', () => readStream.resume());
         }
       };
 
       readStream.on('error', doneErr);
       readStream.on('data', (chunk: Buffer | Uint8Array) => {
+        if (settled) return;
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (!decided) {
           headerBuf = headerBuf.length === 0 ? buf : Buffer.concat([headerBuf, buf]);
           if (headerBuf.length >= 4) {
             decided = true;
             isZstd = isZstdBuffer(headerBuf);
+            ensureWriteStream();
             if (isZstd) {
-              zstdChunks.push(headerBuf);
+              try {
+                zstdStream = new ZstdStreamingDecompress((outChunk) => {
+                  writeWithBackpressure(outChunk);
+                });
+                zstdStream.push(headerBuf);
+              } catch (err) {
+                doneErr(err as Error);
+                return;
+              }
             } else {
-              startRawPipe(headerBuf);
+              writeWithBackpressure(headerBuf);
             }
             headerBuf = Buffer.alloc(0);
           }
           return;
         }
-        if (isZstd) {
-          zstdChunks.push(buf);
-        } else if (writeStream) {
-          if (!writeStream.write(buf)) {
-            readStream.pause();
-            writeStream.once('drain', () => readStream.resume());
+
+        if (isZstd && zstdStream) {
+          try {
+            zstdStream.push(buf);
+          } catch (err) {
+            doneErr(err as Error);
           }
+        } else {
+          writeWithBackpressure(buf);
         }
       });
 
       readStream.on('end', () => {
         if (settled) return;
         if (!decided) {
-          // File smaller than 4 bytes
           try {
             fs.writeFileSync(targetPath, headerBuf);
             settled = true;
@@ -751,13 +772,10 @@ export class AnkiStore {
           }
           return;
         }
-        if (isZstd) {
+        if (isZstd && zstdStream) {
           try {
-            const full = Buffer.concat(zstdChunks);
-            const raw = maybeDecompressZstd(full);
-            fs.writeFileSync(targetPath, raw);
-            settled = true;
-            resolve();
+            zstdStream.push(new Uint8Array(0), true);
+            writeStream?.end();
           } catch (err) {
             doneErr(err as Error);
           }
@@ -967,12 +985,25 @@ export class AnkiStore {
       const countRow = src.prepare('SELECT COUNT(*) AS cnt FROM cards').get();
       const totalCardsInPkg = Number(countRow?.cnt ?? 0);
 
+      // Check if `cards` has `odid` (original deck id when card was in a Filtered/Custom Study deck)
+      const cardCols = new Set(
+        src
+          .prepare('PRAGMA table_info(cards)')
+          .all()
+          .map((c) => String(c.name ?? '')),
+      );
+      const homeDidExpr = cardCols.has('odid')
+        ? 'CASE WHEN c.odid != 0 THEN c.odid ELSE c.did END'
+        : 'c.did';
+
       // Count cards per deck so we skip empty "Default" decks when real decks exist
       const usedDeckIds = new Set<string>();
-      const deckCounts = src.prepare('SELECT did, COUNT(*) AS cnt FROM cards GROUP BY did').all();
+      const deckCounts = src
+        .prepare(`SELECT ${homeDidExpr} AS hdid, COUNT(*) AS cnt FROM cards c GROUP BY hdid`)
+        .all();
       for (const r of deckCounts) {
         if (Number(r.cnt ?? 0) > 0) {
-          usedDeckIds.add(String(r.did ?? '1'));
+          usedDeckIds.add(String(r.hdid ?? '1'));
         }
       }
 
@@ -1051,7 +1082,7 @@ export class AnkiStore {
 
         this.db.exec('COMMIT');
 
-        // 3. Stream Cards + Notes in paginated chunks of 500 (never loads all cards into RAM!)
+        // 3. Stream Cards + Notes with O(N) keyset pagination (never loads all cards into RAM!)
         const insertCard = this.db.prepare(
           `INSERT OR REPLACE INTO anki_cards (
             id, import_id, deck_id, notetype_id, note_id, ord,
@@ -1062,7 +1093,7 @@ export class AnkiStore {
         );
 
         const pageSize = 500;
-        let offset = 0;
+        let lastCardId = Number.MIN_SAFE_INTEGER;
         let importedCards = 0;
 
         // Read collection creation timestamp (crt, seconds) for relative review due calculation
@@ -1074,11 +1105,24 @@ export class AnkiStore {
           }
         }
 
+        const extractClozeTarget = (raw: string, ord: number): string => {
+          const targetNum = ord + 1;
+          const matches: string[] = [];
+          const re = /\{\{c(\d+)::([\s\S]*?)(?:::[^}]*)?\}\}/gi;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(raw)) !== null) {
+            if (Number.parseInt(m[1], 10) === targetNum) {
+              matches.push(stripHtmlForSnippet(m[2]));
+            }
+          }
+          return matches.filter(Boolean).join(' · ');
+        };
+
         const selectBatch = src.prepare(`
           SELECT
             c.id AS cid,
             c.nid AS nid,
-            c.did AS did,
+            ${homeDidExpr} AS did,
             c.ord AS ord,
             c.type AS ctype,
             c.queue AS cqueue,
@@ -1093,17 +1137,21 @@ export class AnkiStore {
             n.tags AS ntags
           FROM cards c
           JOIN notes n ON n.id = c.nid
-          ORDER BY c.id
-          LIMIT ? OFFSET ?
+          WHERE c.id > ?
+          ORDER BY c.id ASC
+          LIMIT ?
         `);
 
         while (true) {
-          const rows = selectBatch.all(pageSize, offset);
+          const rows = selectBatch.all(lastCardId, pageSize);
           if (rows.length === 0) break;
 
           this.db.exec('BEGIN');
           try {
             for (const row of rows) {
+              const numCid = Number(row.cid ?? 0);
+              if (numCid > lastCardId) lastCardId = numCid;
+
               const ankiDid = String(row.did ?? '1');
               const localDeckId = localDeckIdByAnkiId.get(ankiDid);
               if (!localDeckId) continue;
@@ -1121,16 +1169,20 @@ export class AnkiStore {
                 fieldsObj[fname] = rawFields[i] ?? '';
               }
 
+              const ord = Number(row.ord ?? 0);
               const tagsClean = String(row.ntags ?? '').trim();
               const plainFields = rawFields.map((v) => stripHtmlForSnippet(v)).filter(Boolean);
               const searchText = `${plainFields.join(' ')} ${tagsClean}`.slice(0, 1200).toLowerCase();
 
-              // Pick clean answer snippet for Quiz mode distractors
-              const answerSource =
-                nt?.isCloze
-                  ? rawFields[0] ?? ''
-                  : rawFields[1] ?? rawFields[0] ?? '';
-              const answerSnippet = stripHtmlForSnippet(answerSource).slice(0, 180);
+              // Pick crisp target answer snippet for Quiz mode distractors
+              let answerSnippet = '';
+              if (nt?.isCloze) {
+                answerSnippet =
+                  extractClozeTarget(rawFields[0] ?? '', ord) ||
+                  stripHtmlForSnippet(rawFields[0] ?? '').slice(0, 140);
+              } else {
+                answerSnippet = stripHtmlForSnippet(rawFields[1] ?? rawFields[0] ?? '').slice(0, 180);
+              }
 
               const ctype = Number(row.ctype ?? 0);
               const cqueue = Number(row.cqueue ?? 0);
@@ -1141,27 +1193,41 @@ export class AnkiStore {
               const cflags = Number(row.cflags ?? 0);
               const cdue = Number(row.cdue ?? 0);
 
+              // In Anki SQLite, negative ivl means seconds; positive ivl means days
+              const ivlInDays = civl < 0 ? Math.abs(civl) / 86400 : civl;
+
               let state: AnkiCardState = 'NEW';
               let dueAt = 0;
               let intervalDays = 0;
               if (ctype === 2) {
                 state = 'REVIEW';
-                intervalDays = Math.max(1, civl);
-                // In Anki, review `due` is days since col.crt
+                intervalDays = Math.max(1 / 1440, ivlInDays || 1);
                 const dueSec = colCrtSec + cdue * 86400;
-                dueAt = cdue > 0 && cdue < 100000 ? dueSec * 1000 : now;
+                dueAt = cdue >= -36500 && cdue < 100000 ? dueSec * 1000 : now;
               } else if (ctype === 1) {
                 state = 'LEARNING';
-                dueAt = cdue > 1_000_000_000 ? cdue * 1000 : now;
+                intervalDays = ivlInDays;
+                dueAt =
+                  cqueue === 3 && cdue >= -36500 && cdue < 100000
+                    ? (colCrtSec + cdue * 86400) * 1000
+                    : cdue > 1_000_000_000
+                      ? cdue * 1000
+                      : now;
               } else if (ctype === 3) {
                 state = 'RELEARNING';
-                intervalDays = Math.max(1, civl);
-                dueAt = cdue > 1_000_000_000 ? cdue * 1000 : now;
+                intervalDays = Math.max(1 / 1440, ivlInDays || 1);
+                dueAt =
+                  cqueue === 3 && cdue >= -36500 && cdue < 100000
+                    ? (colCrtSec + cdue * 86400) * 1000
+                    : cdue > 1_000_000_000
+                      ? cdue * 1000
+                      : now;
               }
 
               const easeFactor = cfactor >= 1300 ? Math.min(3.5, cfactor / 1000) : 2.5;
               const suspended = cqueue === -1 ? 1 : 0;
-              const flagged = cflags > 0 ? 1 : 0;
+              // Anki stores user flags in bits 0..2 (1..7); upper bits are internal/FSRS metadata
+              const flagged = (cflags & 0x07) > 0 ? 1 : 0;
 
               const cardId = `card_${importId}_${String(row.cid)}`;
               insertCard.run(
@@ -1170,7 +1236,7 @@ export class AnkiStore {
                 localDeckId,
                 localNtId,
                 String(row.nid ?? ''),
-                Number(row.ord ?? 0),
+                ord,
                 JSON.stringify(fieldsObj),
                 tagsClean,
                 searchText,
@@ -1193,7 +1259,6 @@ export class AnkiStore {
             throw batchErr;
           }
 
-          offset += rows.length;
           onProgress(importedCards, totalCardsInPkg);
           if (rows.length < pageSize) break;
         }
@@ -1230,7 +1295,7 @@ export class AnkiStore {
            i.media_count,
            COUNT(c.id) AS total_cards,
            SUM(CASE WHEN c.suspended = 0 AND c.state = 'NEW' THEN 1 ELSE 0 END) AS new_count,
-           SUM(CASE WHEN c.suspended = 0 AND c.state IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END) AS learning_count,
+           SUM(CASE WHEN c.suspended = 0 AND c.state IN ('LEARNING', 'RELEARNING') AND c.due_at <= ? THEN 1 ELSE 0 END) AS learning_count,
            SUM(CASE WHEN c.suspended = 0 AND c.state = 'REVIEW' AND c.due_at <= ? THEN 1 ELSE 0 END) AS review_due_count,
            SUM(CASE WHEN c.suspended = 0 AND c.state = 'REVIEW' AND c.interval_days >= 21 THEN 1 ELSE 0 END) AS mature_count,
            SUM(CASE WHEN c.flagged = 1 THEN 1 ELSE 0 END) AS flagged_count,
@@ -1241,7 +1306,7 @@ export class AnkiStore {
          GROUP BY d.id
          ORDER BY d.last_studied_at DESC, d.name COLLATE NOCASE ASC`,
       )
-      .all(now);
+      .all(now + 15 * MINUTE_MS, now);
 
     return rows.map((r) => {
       const name = String(r.name ?? 'Mazo');
@@ -1495,12 +1560,13 @@ export class AnkiStore {
         `SELECT id, answer_snippet FROM anki_cards
          WHERE deck_id IN (${placeholders})
            AND id != ?
+           AND note_id != COALESCE((SELECT note_id FROM anki_cards WHERE id = ?), '')
            AND suspended = 0
            AND length(trim(answer_snippet)) > 0
          ORDER BY RANDOM()
          LIMIT 24`,
       )
-      .all(...ids, cardId);
+      .all(...ids, cardId, cardId);
 
     for (const r of distractorRows) {
       if (choices.length >= 4) break;
@@ -1777,8 +1843,6 @@ export class AnkiStore {
           );
       }
 
-      const cardId = `card_${now}_${crypto.randomBytes(4).toString('hex')}`;
-      const noteId = `note_${now}_${crypto.randomBytes(3).toString('hex')}`;
       const fields = isCloze
         ? { Text: input.front, Extra: input.back }
         : { Front: input.front, Back: input.back };
@@ -1786,29 +1850,78 @@ export class AnkiStore {
       const searchText = `${stripHtmlForSnippet(input.front)} ${stripHtmlForSnippet(input.back)} ${tagsText}`
         .slice(0, 1200)
         .toLowerCase();
-      const answerSnippet = stripHtmlForSnippet(isCloze ? input.front : input.back).slice(0, 180);
 
-      this.db
+      // Deduplicate identical manual cards in the same deck (e.g. re-clicking "Crear mazo en Anki Studio")
+      const existingDup = this.db
         .prepare(
-          `INSERT INTO anki_cards (
-            id, import_id, deck_id, notetype_id, note_id, ord,
-            fields_json, tags_text, search_text, answer_snippet,
-            state, due_at, interval_days, ease_factor, reps, lapses,
-            flagged, suspended, created_at
-          ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'NEW', 0, 0, 2.5, 0, 0, 0, 0, ?)`,
+          `SELECT
+             c.*,
+             d.name AS deck_name,
+             n.name AS model_name,
+             n.is_cloze,
+             n.css,
+             n.field_names_json,
+             n.templates_json
+           FROM anki_cards c
+           JOIN anki_decks d ON d.id = c.deck_id
+           JOIN anki_notetypes n ON n.id = c.notetype_id
+           WHERE c.deck_id = ? AND c.fields_json = ?
+           LIMIT 1`,
         )
-        .run(
+        .get(deckId, JSON.stringify(fields));
+      if (existingDup) {
+        this.db.exec('COMMIT');
+        return this.mapCardRow(existingDup);
+      }
+
+      // Extract all distinct Cloze ordinals (c1 -> ord 0, c2 -> ord 1, ...)
+      const ords: number[] = [];
+      if (isCloze) {
+        const seenOrds = new Set<number>();
+        const re = /\{\{c(\d+)::/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(input.front)) !== null) {
+          const ordVal = Math.max(0, Number.parseInt(m[1], 10) - 1);
+          if (!seenOrds.has(ordVal)) {
+            seenOrds.add(ordVal);
+            ords.push(ordVal);
+          }
+        }
+      }
+      if (ords.length === 0) ords.push(0);
+
+      const noteId = `note_${now}_${crypto.randomBytes(3).toString('hex')}`;
+      const insertStmt = this.db.prepare(
+        `INSERT INTO anki_cards (
+          id, import_id, deck_id, notetype_id, note_id, ord,
+          fields_json, tags_text, search_text, answer_snippet,
+          state, due_at, interval_days, ease_factor, reps, lapses,
+          flagged, suspended, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 0, 0, 2.5, 0, 0, 0, 0, ?)`,
+      );
+
+      let firstCardId = '';
+      for (const ord of ords) {
+        const cardId = `card_${now}_${ord}_${crypto.randomBytes(4).toString('hex')}`;
+        if (!firstCardId) firstCardId = cardId;
+        const answerSnippet = isCloze
+          ? stripHtmlForSnippet(input.front).slice(0, 140)
+          : stripHtmlForSnippet(input.back).slice(0, 180);
+
+        insertStmt.run(
           cardId,
           importId,
           deckId,
           ntId,
           noteId,
+          ord,
           JSON.stringify(fields),
           tagsText,
           searchText,
           answerSnippet,
           now,
         );
+      }
 
       this.db.exec('COMMIT');
 
@@ -1827,7 +1940,7 @@ export class AnkiStore {
            JOIN anki_notetypes n ON n.id = c.notetype_id
            WHERE c.id = ?`,
         )
-        .get(cardId);
+        .get(firstCardId);
       if (!created) throw new Error('Error al crear tarjeta');
       return this.mapCardRow(created);
     } catch (err) {
@@ -1920,7 +2033,8 @@ export class AnkiStore {
   }
 
   resolveMediaFile(importId: string, rawFilename: string): string | null {
-    const cleanName = decodeURIComponent(rawFilename).replace(/^\/+/, '');
+    if (!/^[a-zA-Z0-9_-]+$/.test(importId)) return null;
+    const cleanName = rawFilename.replace(/^\/+/, '').trim();
     if (!cleanName || cleanName.includes('..')) return null;
 
     const row = this.db
@@ -1928,7 +2042,9 @@ export class AnkiStore {
       .get(importId, cleanName.toLowerCase());
     if (!row || typeof row.disk_file !== 'string') return null;
 
-    const fullPath = path.join(this.mediaRootDir, importId, row.disk_file);
+    const rootResolved = path.resolve(this.mediaRootDir);
+    const fullPath = path.resolve(this.mediaRootDir, importId, row.disk_file);
+    if (!fullPath.startsWith(rootResolved + path.sep)) return null;
     return fs.existsSync(fullPath) ? fullPath : null;
   }
 

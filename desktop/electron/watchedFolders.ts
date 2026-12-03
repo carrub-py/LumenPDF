@@ -103,6 +103,9 @@ export function setWatchedFolders(folders: string[], getWindow: () => BrowserWin
           }, 1500),
         );
       });
+      watcher.on('error', () => {
+        // Gracefully ignore disconnected USB/network/cloud drive watcher errors
+      });
       activeWatchers.set(folder, watcher);
     } catch {
       // Ignore inaccessible folder

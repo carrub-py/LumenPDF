@@ -4,21 +4,24 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.pdf.PdfDocument
-import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import com.lumenpdf.reader.model.AnnotationStroke
 import com.lumenpdf.reader.model.AnnotationTool
 import com.lumenpdf.reader.model.PdfDocumentRecord
 import com.lumenpdf.reader.model.StickyNote
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.max
 import kotlin.math.min
@@ -69,6 +72,23 @@ object PdfAnnotationExporter {
     }
   }
 
+  private fun openSourceStream(context: Context, document: PdfDocumentRecord): InputStream? {
+    document.localCopyPath?.let { path ->
+      val f = File(path)
+      if (f.exists() && f.canRead()) return FileInputStream(f)
+    }
+    val uri = Uri.parse(document.sourceUri)
+    return when (uri.scheme) {
+      "file" -> uri.path?.let { p -> File(p).takeIf { it.exists() }?.let { FileInputStream(it) } }
+      else -> context.contentResolver.openInputStream(uri)
+    }
+  }
+
+  /**
+   * Selective vector-preserving export powered by PDFBox (`setupTempFileOnly()`):
+   * - Unannotated pages stay 100% untouched (zero rasterization, tiny file size, zero native RAM bloat!).
+   * - Annotated pages receive a crisp transparent PNG overlay preserving selectable PDF text underneath!
+   */
   private fun exportInternal(
     context: Context,
     document: PdfDocumentRecord,
@@ -77,56 +97,74 @@ object PdfAnnotationExporter {
     outputStream: OutputStream,
     onProgress: (Float) -> Unit,
   ) {
-    val pfd = PdfRenderEngine.openParcelFileDescriptor(context, document)
-      ?: throw IllegalStateException("No se pudo abrir el PDF original.")
+    runCatching { PDFBoxResourceLoader.init(context.applicationContext) }
+    val memSetting = MemoryUsageSetting.setupTempFileOnly()
+    val localFile = document.localCopyPath?.let { File(it) }?.takeIf { it.exists() && it.canRead() }
 
-    val outPdf = PdfDocument()
-    try {
-      PdfRenderer(pfd).use { renderer ->
-        val totalPages = renderer.pageCount.coerceAtLeast(1)
-        for (pageIndex in 0 until renderer.pageCount) {
-          renderer.openPage(pageIndex).use { srcPage ->
-            val pageW = srcPage.width.coerceAtLeast(1)
-            val pageH = srcPage.height.coerceAtLeast(1)
+    val pdDoc: PDDocument = if (localFile != null) {
+      PDDocument.load(localFile, memSetting)
+    } else {
+      val inStream = openSourceStream(context, document)
+        ?: throw IllegalStateException("No se pudo abrir el PDF original.")
+      inStream.use { PDDocument.load(it, memSetting) }
+    }
 
-            val isLowHeap = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)) < 260L
-            val targetMaxW = if (isLowHeap) 1280f else 1650f
-            val scale = (targetMaxW / pageW.toFloat()).coerceIn(1.1f, if (isLowHeap) 1.7f else 2.2f)
-            val bmpW = (pageW * scale).toInt().coerceAtLeast(1)
-            val bmpH = (pageH * scale).toInt().coerceAtLeast(1)
+    pdDoc.use { doc ->
+      val totalPages = doc.numberOfPages.coerceAtLeast(1)
+      val isLowHeap = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)) < 260L
+      val targetMaxW = if (isLowHeap) 1280f else 1680f
 
-            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            try {
-              val bmpCanvas = Canvas(bitmap)
-              bmpCanvas.drawColor(Color.WHITE)
-              srcPage.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+      for (pageIndex in 0 until doc.numberOfPages) {
+        val pageStrokes = strokesByPage[pageIndex].orEmpty()
+        val pageNotes = notesByPage[pageIndex].orEmpty()
+        if (pageStrokes.isNotEmpty() || pageNotes.isNotEmpty()) {
+          val pdPage = doc.getPage(pageIndex)
+          val box = pdPage.cropBox ?: pdPage.mediaBox
+          val rawW = box.width.coerceAtLeast(1f)
+          val rawH = box.height.coerceAtLeast(1f)
+          val rot = ((pdPage.rotation % 360) + 360) % 360
+          val dispW = if (rot == 90 || rot == 270) rawH else rawW
+          val dispH = if (rot == 90 || rot == 270) rawW else rawH
 
-              val pageStrokes = strokesByPage[pageIndex].orEmpty()
-              drawStrokesOnAndroidCanvas(bmpCanvas, pageStrokes, bmpW.toFloat(), bmpH.toFloat())
+          val scale = (targetMaxW / dispW).coerceIn(1.1f, if (isLowHeap) 1.7f else 2.2f)
+          val bmpW = (dispW * scale).toInt().coerceAtLeast(1)
+          val bmpH = (dispH * scale).toInt().coerceAtLeast(1)
 
-              val pageNotes = notesByPage[pageIndex].orEmpty()
-              drawNotesOnAndroidCanvas(bmpCanvas, pageNotes, bmpW.toFloat(), bmpH.toFloat())
+          val overlay = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+          try {
+            val bmpCanvas = Canvas(overlay)
+            drawStrokesOnAndroidCanvas(bmpCanvas, pageStrokes, bmpW.toFloat(), bmpH.toFloat())
+            drawNotesOnAndroidCanvas(bmpCanvas, pageNotes, bmpW.toFloat(), bmpH.toFloat())
 
-              val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageIndex + 1).create()
-              val outPage = outPdf.startPage(pageInfo)
-              outPage.canvas.drawBitmap(
-                bitmap,
-                null,
-                Rect(0, 0, pageW, pageH),
-                Paint(Paint.FILTER_BITMAP_FLAG),
-              )
-              outPdf.finishPage(outPage)
-            } finally {
-              bitmap.recycle()
+            val alignedOverlay = if (rot == 0) {
+              overlay
+            } else {
+              val m = Matrix().apply { postRotate(-rot.toFloat()) }
+              Bitmap.createBitmap(overlay, 0, 0, overlay.width, overlay.height, m, true)
             }
+            try {
+              val pdImage = LosslessFactory.createFromImage(doc, alignedOverlay)
+              PDPageContentStream(
+                doc,
+                pdPage,
+                PDPageContentStream.AppendMode.APPEND,
+                true,
+                true,
+              ).use { cs ->
+                cs.drawImage(pdImage, box.lowerLeftX, box.lowerLeftY, rawW, rawH)
+              }
+            } finally {
+              if (alignedOverlay !== overlay) {
+                alignedOverlay.recycle()
+              }
+            }
+          } finally {
+            overlay.recycle()
           }
-          onProgress((pageIndex + 1).toFloat() / totalPages.toFloat())
         }
+        onProgress((pageIndex + 1).toFloat() / totalPages.toFloat())
       }
-      outPdf.writeTo(outputStream)
-    } finally {
-      outPdf.close()
-      runCatching { pfd.close() }
+      doc.save(outputStream)
     }
   }
 
@@ -150,8 +188,7 @@ object PdfAnnotationExporter {
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           style = Paint.Style.FILL
           color = stroke.colorArgb
-          alpha = ((stroke.alpha * 0.45f) * 255f).toInt().coerceIn(25, 95)
-          xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+          alpha = ((stroke.alpha * 0.36f) * 255f).toInt().coerceIn(22, 85)
         }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           style = Paint.Style.STROKE
@@ -174,8 +211,7 @@ object PdfAnnotationExporter {
         strokeWidth = (stroke.widthNormalized * width).coerceAtLeast(2.5f)
         color = stroke.colorArgb
         if (isHighlighter) {
-          alpha = (stroke.alpha * 255f).toInt().coerceIn(40, 175)
-          xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+          alpha = (stroke.alpha * 0.42f * 255f).toInt().coerceIn(36, 115)
         } else {
           alpha = 255
         }
