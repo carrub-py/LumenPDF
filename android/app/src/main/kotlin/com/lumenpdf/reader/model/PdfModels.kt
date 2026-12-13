@@ -1,5 +1,6 @@
 package com.lumenpdf.reader.model
 
+import com.lumenpdf.reader.markdown.MarkdownEngine
 import com.lumenpdf.reader.ui.theme.LumenMarkerPalette
 
 enum class ReadingTheme(val label: String) {
@@ -103,6 +104,7 @@ data class PdfDocumentRecord(
   val title: String,
   val sourceUri: String,
   val localCopyPath: String? = null,
+  val format: String = "PDF",
   val collectionId: String? = null,
   val pageCount: Int = 0,
   val currentPage: Int = 0,
@@ -115,6 +117,11 @@ data class PdfDocumentRecord(
   val noteCount: Int = 0,
   val bookmarkCount: Int = 0,
 ) {
+  val isMarkdown: Boolean
+    get() = format.equals("MARKDOWN", ignoreCase = true) ||
+      MarkdownEngine.isMarkdownFileName(localCopyPath) ||
+      MarkdownEngine.isMarkdownFileName(sourceUri)
+
   val progressFraction: Float
     get() = if (pageCount <= 1) {
       if (pageCount == 1) 1f else 0f

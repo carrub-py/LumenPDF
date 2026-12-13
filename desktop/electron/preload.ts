@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('lumenApi', {
   },
   readPdfBytes: (filePath: string): Promise<Uint8Array> =>
     ipcRenderer.invoke('lumen:read-pdf-bytes', filePath),
+  readTextFile: (filePath: string): Promise<string> =>
+    ipcRenderer.invoke('lumen:read-text-file', filePath),
   saveManagedPdf: (docId: string, bytes: Uint8Array): Promise<{ filePath: string; fileSizeBytes: number }> =>
     ipcRenderer.invoke('lumen:save-managed-pdf', docId, bytes),
   deleteManagedAssets: (docId: string, filePath?: string) =>

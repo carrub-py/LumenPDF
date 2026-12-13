@@ -167,7 +167,12 @@ export function startWatchingSyncFolder(folderPath: string, getWindow: () => Bro
       if (Date.now() < ignoreWatcherUntil) return;
       if (!filename) return;
       const lower = filename.toLowerCase();
-      if (lower === SYNC_JSON_NAME || lower.endsWith('.pdf')) {
+      if (
+        lower === SYNC_JSON_NAME ||
+        lower.endsWith('.pdf') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.markdown')
+      ) {
         if (watcherDebounce) clearTimeout(watcherDebounce);
         watcherDebounce = setTimeout(() => {
           getWindow()?.webContents.send('lumen:sync-folder-changed', folderPath);
@@ -209,7 +214,11 @@ export function readSyncFolderRemote(folderPath: string): {
       entries = [];
     }
     for (const e of entries) {
-      if (e.isFile() && e.name.toLowerCase().endsWith('.pdf')) {
+      const lowerName = e.name.toLowerCase();
+      if (
+        e.isFile() &&
+        (lowerName.endsWith('.pdf') || lowerName.endsWith('.md') || lowerName.endsWith('.markdown'))
+      ) {
         const full = path.join(dir, e.name);
         try {
           const stat = fs.statSync(full);
@@ -256,8 +265,10 @@ export function writeSyncFolderMerged(
     if (!src || !fs.existsSync(src)) continue;
     // Skip if already inside sync folder
     if (path.resolve(src).toLowerCase().startsWith(path.resolve(folderPath).toLowerCase())) continue;
+    const isMd = /\.(md|markdown|mdown)$/i.test(src);
+    const ext = isMd ? '.md' : '.pdf';
     const safeTitle = rawTitle
-      ? `${rawTitle.replace(/[<>:"/\\|?*]+/g, '_').replace(/\.pdf$/i, '').trim()}.pdf`
+      ? `${rawTitle.replace(/[<>:"/\\|?*]+/g, '_').replace(/\.(pdf|md|markdown|mdown)$/i, '').trim()}${ext}`
       : path.basename(src);
     const dest = path.join(pdfsSub, safeTitle);
     if (!fs.existsSync(dest) && !fs.existsSync(path.join(pdfsSub, path.basename(src)))) {
@@ -615,26 +626,30 @@ export async function googleDrivePull(
     }
   }
 
-  // Check for PDFs in Drive's LumenPDF Sync/PDFs not yet present locally
+  // Check for PDFs & Markdown (.md) files in Drive's LumenPDF Sync/PDFs not yet present locally
   const downloadedPdfs: SyncedFileInfo[] = [];
   const existingSet = new Set(existingTitlesLower);
-  const q = `'${pdfsFolderId}' in parents and mimeType='application/pdf' and trashed=false`;
-  const listResp = await fetch(`${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,size)&pageSize=100`, {
+  const q = `'${pdfsFolderId}' in parents and (mimeType='application/pdf' or mimeType='text/markdown' or mimeType='text/x-markdown') and trashed=false`;
+  const listResp = await fetch(`${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,size)&pageSize=100`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (listResp.ok) {
     const listJson = (await listResp.json()) as {
-      files?: Array<{ id: string; name: string; size?: string }>;
+      files?: Array<{ id: string; name: string; mimeType?: string; size?: string }>;
     };
     const managedDir = getManagedPdfsDir();
     for (const f of listJson.files || []) {
-      const cleanTitle = f.name.replace(/\.pdf$/i, '').trim();
+      const isMd =
+        /\.(md|markdown|mdown)$/i.test(f.name) ||
+        (f.mimeType || '').toLowerCase().includes('markdown');
+      const cleanTitle = f.name.replace(/\.(pdf|md|markdown|mdown)$/i, '').trim();
       if (existingSet.has(cleanTitle.toLowerCase())) continue;
       const dlResp = await fetch(`${DRIVE_API_BASE}/files/${f.id}?alt=media`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!dlResp.ok || !dlResp.body) continue;
-      const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '_')}_${f.id.slice(0, 6)}.pdf`;
+      const ext = isMd ? '.md' : '.pdf';
+      const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '_')}_${f.id.slice(0, 6)}${ext}`;
       const destPath = path.join(managedDir, safeFile);
       await pipeline(Readable.fromWeb(dlResp.body as never), fs.createWriteStream(destPath));
       const stat = fs.statSync(destPath);
@@ -672,7 +687,7 @@ export async function googleDrivePush(
     const pdfsFolderId = await findOrCreateDriveFolder(token, 'PDFs', rootFolderId);
     // Fetch existing PDF titles in Drive once to avoid N queries + prevent re-uploading suffixed local copies!
     const existingRemoteTitles = new Set<string>();
-    const listQ = `'${pdfsFolderId}' in parents and mimeType='application/pdf' and trashed=false`;
+    const listQ = `'${pdfsFolderId}' in parents and trashed=false`;
     const listResp = await fetch(
       `${DRIVE_API_BASE}/files?q=${encodeURIComponent(listQ)}&fields=files(id,name)&pageSize=500`,
       { headers: { Authorization: `Bearer ${token}` } },
@@ -680,7 +695,7 @@ export async function googleDrivePush(
     if (listResp.ok) {
       const listJson = (await listResp.json()) as { files?: Array<{ name: string }> };
       for (const rf of listJson.files || []) {
-        existingRemoteTitles.add(rf.name.replace(/\.pdf$/i, '').trim().toLowerCase());
+        existingRemoteTitles.add(rf.name.replace(/\.(pdf|md|markdown|mdown)$/i, '').trim().toLowerCase());
         existingRemoteTitles.add(rf.name.trim().toLowerCase());
       }
     }
@@ -689,10 +704,13 @@ export async function googleDrivePush(
       const filePath = typeof item === 'string' ? item : item.filePath;
       const docTitle = typeof item === 'string' ? '' : item.title || '';
       if (!filePath || !fs.existsSync(filePath)) continue;
+      const isMd = /\.(md|markdown|mdown)$/i.test(filePath);
+      const ext = isMd ? '.md' : '.pdf';
+      const mime = isMd ? 'text/markdown' : 'application/pdf';
       const baseNoExt = path.parse(filePath).name;
       // Strip auto-generated 6..9 char download/wifi suffixes when matching against Drive titles
       const strippedTitle = (docTitle || baseNoExt.replace(/_[a-zA-Z0-9]{6,9}$/, '')).trim();
-      const canonicalName = `${strippedTitle.replace(/[<>:"/\\|?*]+/g, '_') || baseNoExt}.pdf`;
+      const canonicalName = `${strippedTitle.replace(/[<>:"/\\|?*]+/g, '_') || baseNoExt}${ext}`;
 
       if (
         existingRemoteTitles.has(strippedTitle.toLowerCase()) ||
@@ -705,10 +723,10 @@ export async function googleDrivePush(
 
       const stat = fs.statSync(filePath);
       if (stat.size > 4 * 1024 * 1024) {
-        await uploadResumableFileToDrive(token, canonicalName, pdfsFolderId, 'application/pdf', filePath);
+        await uploadResumableFileToDrive(token, canonicalName, pdfsFolderId, mime, filePath);
       } else {
         const buf = fs.readFileSync(filePath);
-        await uploadMultipartToDrive(token, null, canonicalName, pdfsFolderId, 'application/pdf', buf);
+        await uploadMultipartToDrive(token, null, canonicalName, pdfsFolderId, mime, buf);
       }
       existingRemoteTitles.add(strippedTitle.toLowerCase());
       uploadedPdfCount++;

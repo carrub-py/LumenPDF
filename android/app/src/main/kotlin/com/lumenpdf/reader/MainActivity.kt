@@ -112,10 +112,13 @@ class MainActivity : ComponentActivity() {
       if (detectedAnki) {
         pendingAnkiImportUri.value = uri
       } else {
-        app.repository.importPdfUri(uri = uri, forceLocalCopy = true)
-          .onSuccess { doc ->
-            pendingOpenDocId.value = doc.id
-          }
+        app.repository.importPdfUri(
+          uri = uri,
+          forceLocalCopy = true,
+          mimeHint = mime,
+        ).onSuccess { doc ->
+          pendingOpenDocId.value = doc.id
+        }
       }
     }
   }
@@ -137,7 +140,14 @@ class MainActivity : ComponentActivity() {
       }
     }
     if (displayName.endsWith(".apkg") || displayName.endsWith(".colpkg")) return true
-    if (displayName.endsWith(".pdf") || mimeLower == "application/pdf") return false
+    if (displayName.endsWith(".pdf") ||
+      displayName.endsWith(".md") ||
+      displayName.endsWith(".markdown") ||
+      mimeLower == "application/pdf" ||
+      mimeLower.contains("markdown")
+    ) {
+      return false
+    }
 
     // Peek first 4 magic bytes: ZIP (`PK\x03\x04`) vs PDF (`%PDF`)
     val header = ByteArray(4)

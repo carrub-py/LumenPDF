@@ -73,6 +73,7 @@ export interface LumenDesktopBridge {
   inspectFiles: (filePaths: string[]) => Promise<PickedPdfInfo[]>;
   getPathForDroppedFile: (file: File) => string;
   readPdfBytes: (filePath: string) => Promise<Uint8Array>;
+  readTextFile: (filePath: string) => Promise<string>;
   saveManagedPdf: (docId: string, bytes: Uint8Array) => Promise<{ filePath: string; fileSizeBytes: number }>;
   deleteManagedAssets: (docId: string, filePath?: string) => Promise<boolean>;
   saveThumbnail: (docId: string, dataUrl: string) => Promise<boolean>;
@@ -120,6 +121,7 @@ export interface LumenDesktopBridge {
       id: string;
       title: string;
       filePath: string;
+      format?: 'PDF' | 'MARKDOWN';
       pageCount: number;
       currentPage: number;
       fileSizeBytes: number;
@@ -132,7 +134,7 @@ export interface LumenDesktopBridge {
     callback: (payload: { reqId: string; remoteBackupJson: string | null }) => void,
   ) => () => void;
   onWifiPdfReceived: (
-    callback: (payload: PickedPdfInfo & { openNow?: boolean; pageIndex?: number }) => void,
+    callback: (payload: PickedPdfInfo & { format?: 'PDF' | 'MARKDOWN'; openNow?: boolean; pageIndex?: number }) => void,
   ) => () => void;
   onWifiHandoffOpen: (
     callback: (payload: { title: string; pageIndex: number }) => void,

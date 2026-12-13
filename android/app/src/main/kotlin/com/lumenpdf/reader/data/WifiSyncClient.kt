@@ -33,6 +33,7 @@ data class WifiPeerInfo(
 data class WifiRemoteDoc(
   val id: String,
   val title: String,
+  val format: String = "PDF",
   val pageCount: Int,
   val currentPage: Int,
   val fileSizeBytes: Long,
@@ -244,6 +245,7 @@ object WifiSyncClient {
     title: String,
     knownLength: Long,
     openStream: () -> InputStream?,
+    format: String = "PDF",
     openOnPc: Boolean = false,
     pageIndex: Int = 0,
   ): Result<Unit> = withContext(Dispatchers.IO) {
@@ -252,16 +254,21 @@ object WifiSyncClient {
         ?: throw IllegalStateException("No se pudo abrir el archivo local de \"$title\".")
       input.use { source ->
         val encodedTitle = URLEncoder.encode(title, "UTF-8")
+        val isMd = format.equals("MARKDOWN", ignoreCase = true)
+        val fmtParam = if (isMd) "&format=MARKDOWN" else "&format=PDF"
         val openFlag = if (openOnPc) "&open=1&page=$pageIndex" else ""
         val conn = openConnection(
-          "http://$host:$port/api/pdf?title=$encodedTitle$openFlag",
+          "http://$host:$port/api/pdf?title=$encodedTitle$fmtParam$openFlag",
           "POST",
           pin = pin,
           timeoutMs = 120_000,
         )
         try {
           conn.doOutput = true
-          conn.setRequestProperty("Content-Type", "application/pdf")
+          conn.setRequestProperty(
+            "Content-Type",
+            if (isMd) "text/markdown; charset=utf-8" else "application/pdf",
+          )
           if (knownLength > 0L) {
             conn.setFixedLengthStreamingMode(knownLength)
           } else {
@@ -319,6 +326,7 @@ object WifiSyncClient {
         WifiRemoteDoc(
           id = o["id"]?.jsonPrimitive?.content ?: return@runCatching null,
           title = o["title"]?.jsonPrimitive?.content ?: return@runCatching null,
+          format = o["format"]?.jsonPrimitive?.content ?: "PDF",
           pageCount = o["pageCount"]?.jsonPrimitive?.intOrNull ?: 0,
           currentPage = o["currentPage"]?.jsonPrimitive?.intOrNull ?: 0,
           fileSizeBytes = o["fileSizeBytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,

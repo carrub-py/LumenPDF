@@ -113,10 +113,20 @@ function guessMediaMime(filename: string): string {
   }
 }
 
+function isSupportedDocumentFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return (
+    lower.endsWith('.pdf') ||
+    lower.endsWith('.md') ||
+    lower.endsWith('.markdown') ||
+    lower.endsWith('.mdown')
+  );
+}
+
 function collectCliPdfArgs(argv: string[]): string[] {
   return argv
     .slice(1)
-    .filter((arg) => !arg.startsWith('-') && arg.toLowerCase().endsWith('.pdf') && fs.existsSync(arg));
+    .filter((arg) => !arg.startsWith('-') && isSupportedDocumentFile(arg) && fs.existsSync(arg));
 }
 
 function collectCliAnkiArgs(argv: string[]): string[] {
@@ -282,7 +292,7 @@ function collectPdfsInFolder(dirPath: string, out: string[], maxFiles = 300) {
     const full = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
       collectPdfsInFolder(full, out, maxFiles);
-    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.pdf')) {
+    } else if (entry.isFile() && isSupportedDocumentFile(entry.name)) {
       out.push(full);
     }
   }
@@ -411,9 +421,13 @@ if (!gotLock) {
     // --- File Pickers & Reading ---
     ipcMain.handle('lumen:pick-pdfs', async () => {
       const res = await dialog.showOpenDialog({
-        title: 'Seleccionar archivos PDF',
+        title: 'Seleccionar archivos PDF o Markdown (.md)',
         properties: ['openFile', 'multiSelections'],
-        filters: [{ name: 'Documentos PDF', extensions: ['pdf'] }],
+        filters: [
+          { name: 'Documentos PDF y Markdown (*.pdf, *.md)', extensions: ['pdf', 'md', 'markdown', 'mdown'] },
+          { name: 'Documentos PDF (*.pdf)', extensions: ['pdf'] },
+          { name: 'Documentos Markdown (*.md, *.markdown)', extensions: ['md', 'markdown', 'mdown'] },
+        ],
       });
       if (res.canceled) return [];
       return res.filePaths.filter((p) => fs.existsSync(p)).map(fileInfoForPath);
@@ -421,7 +435,7 @@ if (!gotLock) {
 
     ipcMain.handle('lumen:pick-folder', async () => {
       const res = await dialog.showOpenDialog({
-        title: 'Importar carpeta con PDFs',
+        title: 'Importar carpeta con PDFs o Markdown',
         properties: ['openDirectory'],
       });
       if (res.canceled || !res.filePaths[0]) return [];
@@ -446,7 +460,7 @@ if (!gotLock) {
 
     ipcMain.handle('lumen:inspect-files', (_event, filePaths: string[]) => {
       return filePaths
-        .filter((p) => typeof p === 'string' && p.toLowerCase().endsWith('.pdf') && fs.existsSync(p))
+        .filter((p) => typeof p === 'string' && isSupportedDocumentFile(p) && fs.existsSync(p))
         .map(fileInfoForPath);
     });
 
@@ -455,6 +469,13 @@ if (!gotLock) {
         throw new Error('No se encontró el archivo PDF. Puede haberse movido o eliminado.');
       }
       return new Uint8Array(fs.readFileSync(filePath));
+    });
+
+    ipcMain.handle('lumen:read-text-file', (_event, filePath: string) => {
+      if (!filePath || !fs.existsSync(filePath)) {
+        throw new Error('No se encontró el archivo Markdown. Puede haberse movido o eliminado.');
+      }
+      return fs.readFileSync(filePath, 'utf-8');
     });
 
     ipcMain.handle('lumen:save-managed-pdf', (_event, docId: string, bytes: Uint8Array) => {

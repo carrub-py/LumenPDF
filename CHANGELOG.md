@@ -2,6 +2,23 @@
 
 Todos los cambios relevantes de **LumenPDF (Android + Windows PC)** se documentan en este archivo.
 
+## [v2.6.0] — 2026-12-12
+
+### Nuevo: Lector Nativo Interactivo de Archivos Markdown (`.md` / `.markdown`) en Windows PC y Android
+- **Renderizado rico GFM + Matemáticas + Código 100% offline:**
+  - Soporte nativo para archivos `.md`, `.markdown` y `.mdown` en la biblioteca junto a tus PDFs, con portadas automáticas `"MD"`, metadatos **YAML Frontmatter**, **tablas GFM alineadas**, **bloques de código con resaltado de sintaxis** y botón *Copiar código*, **listas de tareas interactivas (`- [ ]` / `- [x]`)**, resaltados `==texto==` y **alertas estilo GitHub** (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
+  - **Fórmulas matemáticas integradas:** renderizado offline con **KaTeX** en PC y formateador matemático offline en Android para `$...$`, `$$...$$`, `\(...\)` y `\[...\]` (respetando precios literales como `$100`).
+- **Experiencia de estudio y confort visual completa:**
+  - Los 4 temas de lectura (*Día, Sepia, Noche y Papel Suave*), control de tamaño tipográfico (`A- / A+`), ancho de columna en PC (*Compacto / Cómodo / Ancho*), **Índice automático de encabezados (`#` a `######`)**, buscador interno, notas y marcadores por sección, **lectura en voz alta offline (TTS)**, auto-scroll y vista dividida (`MD + PDF` o `MD + Anki`) en escritorio.
+- **Botón "Convertir a PDF" en 1 clic (PC y Android):**
+  - Convierte cualquier documento Markdown en un **PDF vectorial paginado A4** con encabezados, bloques de código sombreados, citas, tablas, checklists y numeración de páginas, y lo abre al instante en el lienzo PDF para subrayar y dibujar a mano alzada.
+- **Generador de Flashcards Anki en 1 clic desde Markdown:**
+  - Detecta y extrae automáticamente tarjetas desde encabezados (`## Pregunta` + desarrollo), definiciones `Concepto :: Definición`, bloques `P: / R:` (`Q: / A:`), tablas de 2 columnas y huecos Cloze `{{c1::...}}`, enviándolas directo a **Anki Studio**.
+- **Sincronización Wi-Fi Local, Drive, Carpetas Vigiladas y Asociación `.md`:**
+  - Asociación de extensiones `.md` y `.markdown` en el instalador de Windows y en Android (`AndroidManifest.xml`), soporte en arrastrar y soltar / carpetas vigiladas y transferencia directa de archivos `.md` + sección actual mediante **Wi-Fi Local Sync & Handoff** entre PC y Android.
+
+---
+
 ## [v2.5.1] — 2026-12-02
 
 ### Auditoría Integral de Rendimiento, Seguridad, Memoria y Empaquetado (PC + Android)

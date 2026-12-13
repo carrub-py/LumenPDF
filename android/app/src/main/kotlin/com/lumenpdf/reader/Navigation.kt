@@ -17,6 +17,8 @@ import com.lumenpdf.reader.ui.anki.AnkiStudyScreen
 import com.lumenpdf.reader.ui.anki.AnkiStudyViewModel
 import com.lumenpdf.reader.ui.library.LibraryScreen
 import com.lumenpdf.reader.ui.library.LibraryViewModel
+import com.lumenpdf.reader.ui.markdown.MarkdownReaderScreen
+import com.lumenpdf.reader.ui.markdown.MarkdownReaderViewModel
 import com.lumenpdf.reader.ui.reader.ReaderScreen
 import com.lumenpdf.reader.ui.reader.ReaderViewModel
 
@@ -39,10 +41,16 @@ fun LumenNavigation(
     factory = AnkiHubViewModel.factory(repository = app.ankiRepository),
   )
 
+  fun routeForDocId(docId: String): androidx.navigation3.runtime.NavKey {
+    val inMem = app.repository.documents.value.firstOrNull { it.id == docId }
+    val doc = inMem ?: app.databaseHelper.getDocumentById(docId)
+    return if (doc?.isMarkdown == true) MarkdownReaderRoute(docId) else ReaderRoute(docId)
+  }
+
   fun popTopRoute() {
     if (backStack.size > 1) {
       val popped = backStack.removeLastOrNull()
-      if (popped is ReaderRoute) {
+      if (popped is ReaderRoute || popped is MarkdownReaderRoute) {
         libraryVm.syncIfAutoEnabled()
       } else if (popped is AnkiStudyRoute) {
         ankiHubVm.refresh()
@@ -52,12 +60,13 @@ fun LumenNavigation(
 
   LaunchedEffect(pendingOpenDocId) {
     if (pendingOpenDocId != null) {
+      val targetRoute = routeForDocId(pendingOpenDocId)
       val currentTop = backStack.lastOrNull()
-      if (currentTop !is ReaderRoute || currentTop.documentId != pendingOpenDocId) {
-        if (currentTop is ReaderRoute) {
+      if (currentTop != targetRoute) {
+        if (currentTop is ReaderRoute || currentTop is MarkdownReaderRoute) {
           backStack.removeLastOrNull()
         }
-        backStack.add(ReaderRoute(pendingOpenDocId))
+        backStack.add(targetRoute)
       }
       onConsumedPendingOpen()
     }
@@ -83,7 +92,7 @@ fun LumenNavigation(
         LibraryScreen(
           viewModel = libraryVm,
           onOpenDocument = { docId ->
-            backStack.add(ReaderRoute(docId))
+            backStack.add(routeForDocId(docId))
           },
           onOpenAnkiStudio = {
             ankiHubVm.refresh()
@@ -106,6 +115,26 @@ fun LumenNavigation(
         ReaderScreen(
           viewModel = readerVm,
           onNavigateBack = { popTopRoute() },
+        )
+      }
+
+      entry<MarkdownReaderRoute> { route ->
+        val mdVm: MarkdownReaderViewModel = viewModel(
+          key = "md_reader_${route.documentId}",
+          factory = MarkdownReaderViewModel.factory(
+            appContext = app,
+            documentId = route.documentId,
+            repository = app.repository,
+            ankiRepository = app.ankiRepository,
+            preferencesStore = app.preferencesStore,
+          ),
+        )
+        MarkdownReaderScreen(
+          viewModel = mdVm,
+          onNavigateBack = { popTopRoute() },
+          onOpenConvertedPdf = { pdfDocId ->
+            backStack.add(ReaderRoute(pdfDocId))
+          },
         )
       }
 

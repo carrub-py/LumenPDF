@@ -1,5 +1,6 @@
 import {
   AnnotationStroke,
+  isMarkdownDocument,
   LumenBackupPayload,
   LumenDatabaseState,
   NormalizedPoint,
@@ -467,6 +468,7 @@ export function buildRedmiPadCompatibleBackup(
       id: d.id,
       title: d.title,
       sourceUri: d.sourceUri,
+      format: isMarkdownDocument(d) ? 'MARKDOWN' : 'PDF',
       collectionId: d.collectionId,
       currentPage: d.currentPage,
       isFavorite: d.isFavorite,

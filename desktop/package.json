@@ -1,9 +1,9 @@
 {
   "name": "lumen-pdf-desktop",
   "productName": "LumenPDF",
-  "version": "2.5.1",
+  "version": "2.6.0",
   "author": "carrub-py",
-  "description": "LumenPDF Desktop — Lector, anotador de PDFs y estudio interactivo de mazos Anki (.apkg/.colpkg) para Windows",
+  "description": "LumenPDF Desktop — Lector y anotador de PDFs, documentos Markdown (.md) y estudio interactivo de mazos Anki (.apkg/.colpkg) para Windows",
   "main": "dist-electron/main.cjs",
   "engines": {
     "node": ">=22.13.0"
@@ -73,6 +73,18 @@
         "ext": "colpkg",
         "name": "Colección Anki (.colpkg)",
         "description": "Colección completa de tarjetas Anki para LumenPDF",
+        "role": "Viewer"
+      },
+      {
+        "ext": "md",
+        "name": "Documento Markdown (.md)",
+        "description": "Documento Markdown para LumenPDF",
+        "role": "Viewer"
+      },
+      {
+        "ext": "markdown",
+        "name": "Documento Markdown (.markdown)",
+        "description": "Documento Markdown para LumenPDF",
         "role": "Viewer"
       }
     ],

@@ -68,11 +68,14 @@ export interface PdfCollection {
   createdAt: number;
 }
 
+export type DocumentFormat = 'PDF' | 'MARKDOWN';
+
 export interface PdfDocumentRecord {
   id: string;
   title: string;
   filePath: string;
   sourceUri: string; // Kept for 100% Redmi Pad backup compatibility
+  format?: DocumentFormat;
   collectionId: string | null;
   pageCount: number;
   currentPage: number;
@@ -81,6 +84,21 @@ export interface PdfDocumentRecord {
   addedAt: number;
   lastOpenedAt: number;
   totalReadSeconds: number;
+}
+
+export function isMarkdownPath(p: string | null | undefined): boolean {
+  if (!p) return false;
+  const clean = p.split('?')[0].split('#')[0].trim().toLowerCase();
+  return clean.endsWith('.md') || clean.endsWith('.markdown') || clean.endsWith('.mdown');
+}
+
+export function isMarkdownDocument(
+  doc: Pick<PdfDocumentRecord, 'format' | 'filePath' | 'sourceUri'> | null | undefined,
+): boolean {
+  if (!doc) return false;
+  if (doc.format === 'MARKDOWN') return true;
+  if (doc.format === 'PDF') return false;
+  return isMarkdownPath(doc.filePath) || isMarkdownPath(doc.sourceUri);
 }
 
 export interface TocItem {
@@ -164,6 +182,7 @@ export interface LumenBackupPayload {
     id: string;
     title: string;
     sourceUri: string;
+    format?: DocumentFormat;
     collectionId?: string | null;
     currentPage?: number;
     isFavorite?: boolean;

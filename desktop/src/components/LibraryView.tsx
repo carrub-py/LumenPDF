@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isMarkdownDocument,
   LUMEN_COLLECTION_COLORS,
   LibrarySection,
   LibrarySort,
@@ -181,7 +182,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           style={{ width: '100%', height: 40 }}
           onClick={() => onImportPdfs(selectedCollectionId)}
         >
-          <Plus size={17} /> Agregar PDFs
+          <Plus size={17} /> Agregar PDF / MD
         </button>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
@@ -345,7 +346,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               style={{ paddingLeft: 34 }}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar PDFs en tu biblioteca... (o arrastrá archivos acá)"
+              placeholder="Buscar PDFs o Markdown (.md)... (o arrastrá archivos acá)"
             />
           </div>
 
@@ -541,9 +542,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       >
                         {doc.title}
                       </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                        Pág. {doc.currentPage + 1}/{doc.pageCount || '?'}
-                        {doc.fileSizeBytes ? ` • ${formatFileSize(doc.fileSizeBytes)}` : ''}
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {isMarkdownDocument(doc) && <span className="doc-format-badge">MD</span>}
+                        <span>
+                          {isMarkdownDocument(doc) ? 'Sec.' : 'Pág.'} {doc.currentPage + 1}/{doc.pageCount || '?'}
+                          {doc.fileSizeBytes ? ` • ${formatFileSize(doc.fileSizeBytes)}` : ''}
+                        </span>
                       </div>
                       {col && (
                         <div style={{ fontSize: 11, color: argbToHex(col.colorArgb), fontWeight: 600 }}>
@@ -606,13 +610,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       cursor: 'pointer',
                     }}
                   >
-                    <FileText size={22} color="var(--primary)" />
+                    {isMarkdownDocument(doc) ? (
+                      <span className="doc-format-badge">MD</span>
+                    ) : (
+                      <FileText size={22} color="var(--primary)" />
+                    )}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 600, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {doc.title}
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        Pág. {doc.currentPage + 1}/{doc.pageCount || '?'} • {formatFileSize(doc.fileSizeBytes)}
+                        {isMarkdownDocument(doc) ? 'Sec.' : 'Pág.'} {doc.currentPage + 1}/{doc.pageCount || '?'} • {formatFileSize(doc.fileSizeBytes)}
                         {ann > 0 ? ` • ${ann} marcas` : ''}
                       </div>
                     </div>

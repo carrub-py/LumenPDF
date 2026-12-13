@@ -20,6 +20,8 @@ import {
   DEFAULT_PREFERENCES,
   DEFAULT_SYNC_CONFIG,
   EMPTY_DB_STATE,
+  isMarkdownDocument,
+  isMarkdownPath,
   LumenBackupPayload,
   LumenDatabaseState,
   PdfDocumentRecord,
@@ -36,8 +38,13 @@ import {
 import { mergeBidirectionalSync } from './utils/syncEngine';
 import { generateCoverThumbnail, isPdfPasswordError, loadPdfDocument } from './pdf/pdfjsEngine';
 import { generateWelcomeGuidePdfBytes } from './pdf/pdfExportAndTools';
+import {
+  generateMarkdownThumbnailDataUrl,
+  parseMarkdownDocument,
+} from './utils/markdownEngine';
 import { LibraryView } from './components/LibraryView';
 import { ReaderPane } from './components/ReaderPane';
+import { MarkdownReaderPane } from './components/MarkdownReaderPane';
 import { PomodoroControl } from './components/PomodoroControl';
 import { PdfToolboxModal } from './components/PdfToolboxModal';
 import { DriveSyncModal, SyncHubTab } from './components/DriveSyncModal';
@@ -136,11 +143,21 @@ export const App: React.FC = () => {
         inFlightImportsRef.current.add(pathKey);
         inFlightImportsRef.current.add(titleKey);
         try {
-          const bytes = await window.lumenApi.readPdfBytes(f.filePath);
-          const doc = await loadPdfDocument(bytes);
-          const pageCount = doc.numPages;
-          const thumb = await generateCoverThumbnail(doc);
-          doc.destroy();
+          const isMd = isMarkdownPath(f.filePath);
+          let pageCount = 1;
+          let thumb: string | null = null;
+          if (isMd) {
+            const mdText = await window.lumenApi.readTextFile(f.filePath);
+            const parsedMd = parseMarkdownDocument(mdText);
+            pageCount = parsedMd.virtualPageCount;
+            thumb = generateMarkdownThumbnailDataUrl(f.title, mdText);
+          } else {
+            const bytes = await window.lumenApi.readPdfBytes(f.filePath);
+            const doc = await loadPdfDocument(bytes);
+            pageCount = doc.numPages;
+            thumb = await generateCoverThumbnail(doc);
+            doc.destroy();
+          }
 
           const id = crypto.randomUUID();
           if (thumb) await window.lumenApi.saveThumbnail(id, thumb);
@@ -150,6 +167,7 @@ export const App: React.FC = () => {
             title: f.title,
             filePath: f.filePath,
             sourceUri: f.filePath,
+            format: isMd ? 'MARKDOWN' : 'PDF',
             collectionId,
             pageCount,
             currentPage: 0,
@@ -215,8 +233,8 @@ export const App: React.FC = () => {
       if (!silent && addedCount > 0) {
         notify(
           addedCount === 1
-            ? 'PDF agregado a tu biblioteca'
-            : `Se agregaron ${addedCount} PDFs a tu biblioteca`,
+            ? 'Documento agregado a tu biblioteca'
+            : `Se agregaron ${addedCount} documentos a tu biblioteca`,
         );
       }
       if (openFirst && firstDocId) {
@@ -371,6 +389,57 @@ export const App: React.FC = () => {
       scheduleAutoSync();
     },
     [updateDb, scheduleAutoSync],
+  );
+
+  const refreshAnkiDueBadge = useCallback(() => {
+    window.lumenApi
+      .ankiGetStats()
+      .then((s) => setAnkiDueBadge(s.dueToday))
+      .catch(() => {});
+  }, []);
+
+  const convertMarkdownAndOpenPdf = useCallback(
+    async (pdfBytes: Uint8Array, baseTitle: string) => {
+      const id = crypto.randomUUID();
+      const saved = await window.lumenApi.saveManagedPdf(id, pdfBytes);
+      const pdfDoc = await loadPdfDocument(pdfBytes);
+      const thumb = await generateCoverThumbnail(pdfDoc);
+      const pageCount = pdfDoc.numPages;
+      pdfDoc.destroy();
+      if (thumb) await window.lumenApi.saveThumbnail(id, thumb);
+
+      let finalTitle = baseTitle;
+      const existingTitles = new Set(dbRef.current.documents.map((d) => d.title.trim().toLowerCase()));
+      let suffix = 2;
+      while (existingTitles.has(finalTitle.trim().toLowerCase())) {
+        finalTitle = `${baseTitle} ${suffix++}`;
+      }
+
+      const now = Date.now();
+      const record: PdfDocumentRecord = {
+        id,
+        title: finalTitle,
+        filePath: saved.filePath,
+        sourceUri: saved.filePath,
+        format: 'PDF',
+        collectionId: null,
+        pageCount,
+        currentPage: 0,
+        fileSizeBytes: saved.fileSizeBytes,
+        isFavorite: false,
+        addedAt: now,
+        lastOpenedAt: now,
+        totalReadSeconds: 0,
+      };
+      updateDbAndSync((prev) => ({
+        ...prev,
+        documents: [record, ...prev.documents],
+      }));
+      setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      setActiveTab(id);
+      notify(`PDF generado (${pageCount} pág.) y abierto listo para subrayar y dibujar`);
+    },
+    [updateDbAndSync, notify],
   );
 
   const createWelcomeGuide = useCallback(
@@ -587,6 +656,7 @@ export const App: React.FC = () => {
         id: d.id,
         title: d.title,
         filePath: d.filePath,
+        format: isMarkdownDocument(d) ? 'MARKDOWN' : 'PDF',
         pageCount: d.pageCount,
         currentPage: d.currentPage,
         fileSizeBytes: d.fileSizeBytes,
@@ -741,17 +811,20 @@ export const App: React.FC = () => {
       const lower = p.toLowerCase();
       return lower.endsWith('.apkg') || lower.endsWith('.colpkg');
     });
-    const pdfPaths = allPaths.filter((p) => p.toLowerCase().endsWith('.pdf'));
+    const docPaths = allPaths.filter((p) => {
+      const lower = p.toLowerCase();
+      return lower.endsWith('.pdf') || isMarkdownPath(lower);
+    });
 
     if (ankiPaths.length > 0) {
       setPendingAnkiImports((prev) => [...prev, ...ankiPaths]);
-      if (pdfPaths.length === 0) {
+      if (docPaths.length === 0) {
         setActiveTab('ANKI');
       }
     }
 
-    if (pdfPaths.length > 0) {
-      const infos = await window.lumenApi.inspectFiles(pdfPaths);
+    if (docPaths.length > 0) {
+      const infos = await window.lumenApi.inspectFiles(docPaths);
       await importFilesIntoLibrary(infos, null, true);
       scheduleAutoSync();
     }
@@ -850,7 +923,11 @@ export const App: React.FC = () => {
                 className={`tab-btn ${isCur ? 'active' : ''}`}
                 onClick={() => setActiveTab(docId)}
               >
-                <FileText size={13} color={isCur ? 'var(--primary)' : undefined} style={{ flexShrink: 0 }} />
+                {isMarkdownDocument(doc) ? (
+                  <span className="doc-format-badge" style={{ fontSize: 9.5, padding: '0 5px' }}>MD</span>
+                ) : (
+                  <FileText size={13} color={isCur ? 'var(--primary)' : undefined} style={{ flexShrink: 0 }} />
+                )}
                 <span className="tab-title">{doc.title}</span>
                 <button
                   type="button"
@@ -1079,6 +1156,107 @@ export const App: React.FC = () => {
               if (splitAnki && focusedSplitArea !== 'PDF') setFocusedSplitArea('PDF');
             }}
           >
+            {isMarkdownDocument(activeDoc) ? (
+              <MarkdownReaderPane
+                key={`md-primary-${activeDoc.id}`}
+                documentRecord={activeDoc}
+                isPrimaryPane={true}
+                isSplitActive={splitDoc !== null || splitAnki}
+                shortcutsEnabled={
+                  !showDriveSync &&
+                  !showToolbox &&
+                  !showShortcuts &&
+                  (!splitAnki || focusedSplitArea === 'PDF')
+                }
+                preferences={db.preferences}
+                handoffTargetPage={handoffPageMap[activeDoc.id] ?? null}
+                notes={db.notes.filter((n) => n.documentId === activeDoc.id)}
+                bookmarks={db.bookmarks.filter((b) => b.documentId === activeDoc.id)}
+                onUpdatePreferences={updatePreferences}
+                onApplyProfile={applyComfortProfile}
+                onUpdateProgress={(docId, currentPage, pageCount) =>
+                  updateDbAndSync((prev) => ({
+                    ...prev,
+                    documents: prev.documents.map((d) =>
+                      d.id === docId
+                        ? { ...d, currentPage, pageCount: pageCount || d.pageCount, lastOpenedAt: Date.now() }
+                        : d,
+                    ),
+                  }))
+                }
+                onSaveNote={(note: StickyNote) =>
+                  updateDbAndSync((prev) => ({
+                    ...prev,
+                    notes: [...prev.notes.filter((n) => n.id !== note.id), note],
+                  }))
+                }
+                onDeleteNote={(noteId: string) =>
+                  updateDbAndSync((prev) => ({
+                    ...prev,
+                    notes: prev.notes.filter((n) => n.id !== noteId),
+                    deletedIds: { ...(prev.deletedIds || {}), [noteId]: Date.now() },
+                  }))
+                }
+                onToggleBookmark={(docId, pageIndex, customLabel) =>
+                  updateDbAndSync((prev) => {
+                    const existingBm = prev.bookmarks.find(
+                      (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                    );
+                    if (existingBm) {
+                      notify(`Marcador quitado (${existingBm.label})`);
+                      return {
+                        ...prev,
+                        bookmarks: prev.bookmarks.filter((b) => b.id !== existingBm.id),
+                        deletedIds: { ...(prev.deletedIds || {}), [existingBm.id]: Date.now() },
+                      };
+                    }
+                    const label = customLabel || `Sección ${pageIndex + 1}`;
+                    notify(`Marcador guardado: ${label}`);
+                    return {
+                      ...prev,
+                      bookmarks: [
+                        ...prev.bookmarks,
+                        {
+                          id: crypto.randomUUID(),
+                          documentId: docId,
+                          pageIndex,
+                          label,
+                          createdAt: Date.now(),
+                        },
+                      ],
+                    };
+                  })
+                }
+                onDeleteBookmark={(docId, pageIndex) =>
+                  updateDbAndSync((prev) => {
+                    const target = prev.bookmarks.find(
+                      (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                    );
+                    return {
+                      ...prev,
+                      bookmarks: prev.bookmarks.filter(
+                        (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
+                      ),
+                      deletedIds: target
+                        ? { ...(prev.deletedIds || {}), [target.id]: Date.now() }
+                        : prev.deletedIds,
+                    };
+                  })
+                }
+                onConvertAndOpenPdf={convertMarkdownAndOpenPdf}
+                onAnkiCardsCreated={refreshAnkiDueBadge}
+                onToggleSplitView={() => {
+                  if (splitDocId) {
+                    setSplitDocId(null);
+                  } else {
+                    setSplitAnki(false);
+                    const other = openTabIds.find((id) => id !== activeDoc.id) || activeDoc.id;
+                    setSplitDocId(other);
+                  }
+                }}
+                onNotify={notify}
+              />
+            ) : (
             <ReaderPane
               key={`primary-${activeDoc.id}`}
               documentRecord={activeDoc}
@@ -1219,9 +1397,94 @@ export const App: React.FC = () => {
               }}
               onNotify={notify}
             />
+            )}
           </div>
 
-          {splitDoc && (
+          {splitDoc && isMarkdownDocument(splitDoc) && (
+            <MarkdownReaderPane
+              key={`md-split-${splitDoc.id}`}
+              documentRecord={splitDoc}
+              isPrimaryPane={false}
+              isSplitActive={true}
+              shortcutsEnabled={false}
+              preferences={db.preferences}
+              handoffTargetPage={handoffPageMap[splitDoc.id] ?? null}
+              notes={db.notes.filter((n) => n.documentId === splitDoc.id)}
+              bookmarks={db.bookmarks.filter((b) => b.documentId === splitDoc.id)}
+              onUpdatePreferences={updatePreferences}
+              onApplyProfile={applyComfortProfile}
+              onUpdateProgress={(docId, currentPage, pageCount) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === docId
+                      ? { ...d, currentPage, pageCount: pageCount || d.pageCount, lastOpenedAt: Date.now() }
+                      : d,
+                  ),
+                }))
+              }
+              onSaveNote={(note) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  notes: [...prev.notes.filter((n) => n.id !== note.id), note],
+                }))
+              }
+              onDeleteNote={(noteId) =>
+                updateDbAndSync((prev) => ({
+                  ...prev,
+                  notes: prev.notes.filter((n) => n.id !== noteId),
+                  deletedIds: { ...(prev.deletedIds || {}), [noteId]: Date.now() },
+                }))
+              }
+              onToggleBookmark={(docId, pageIndex, customLabel) =>
+                updateDbAndSync((prev) => {
+                  const existingBm = prev.bookmarks.find(
+                    (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                  );
+                  return {
+                    ...prev,
+                    bookmarks: existingBm
+                      ? prev.bookmarks.filter((b) => b.id !== existingBm.id)
+                      : [
+                          ...prev.bookmarks,
+                          {
+                            id: crypto.randomUUID(),
+                            documentId: docId,
+                            pageIndex,
+                            label: customLabel || `Sección ${pageIndex + 1}`,
+                            createdAt: Date.now(),
+                          },
+                        ],
+                    deletedIds: existingBm
+                      ? { ...(prev.deletedIds || {}), [existingBm.id]: Date.now() }
+                      : prev.deletedIds,
+                  };
+                })
+              }
+              onDeleteBookmark={(docId, pageIndex) =>
+                updateDbAndSync((prev) => {
+                  const target = prev.bookmarks.find(
+                    (b) => b.documentId === docId && b.pageIndex === pageIndex,
+                  );
+                  return {
+                    ...prev,
+                    bookmarks: prev.bookmarks.filter(
+                      (b) => !(b.documentId === docId && b.pageIndex === pageIndex),
+                    ),
+                    deletedIds: target
+                      ? { ...(prev.deletedIds || {}), [target.id]: Date.now() }
+                      : prev.deletedIds,
+                  };
+                })
+              }
+              onConvertAndOpenPdf={convertMarkdownAndOpenPdf}
+              onAnkiCardsCreated={refreshAnkiDueBadge}
+              onCloseSplitPane={() => setSplitDocId(null)}
+              onNotify={notify}
+            />
+          )}
+
+          {splitDoc && !isMarkdownDocument(splitDoc) && (
             <ReaderPane
               key={`split-${splitDoc.id}`}
               documentRecord={splitDoc}
@@ -1489,7 +1752,7 @@ export const App: React.FC = () => {
         <div className="drop-overlay">
           <Upload size={52} color="var(--primary)" />
           <div style={{ fontSize: 20, fontWeight: 700 }}>
-            Soltá archivos PDF o mazos Anki (.apkg / .colpkg) para importarlos
+            Soltá archivos PDF, Markdown (.md) o mazos Anki (.apkg / .colpkg) para importarlos
           </div>
         </div>
       )}

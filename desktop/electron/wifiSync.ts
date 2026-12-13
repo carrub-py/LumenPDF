@@ -17,6 +17,7 @@ export interface WifiDocSummary {
   id: string;
   title: string;
   filePath: string;
+  format?: 'PDF' | 'MARKDOWN';
   pageCount: number;
   currentPage: number;
   fileSizeBytes: number;
@@ -358,7 +359,7 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
 
   recentPeers.set(remoteIp, now);
 
-  // 1. Library & currently open PDF summary
+  // 1. Library & currently open PDF / Markdown summary
   if (req.method === 'GET' && pathname === '/api/info') {
     sendJson(res, 200, {
       app: 'LumenPDF',
@@ -371,6 +372,7 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
         .map((d) => ({
           id: d.id,
           title: d.title,
+          format: d.format || (/\.(md|markdown|mdown)$/i.test(d.filePath) ? 'MARKDOWN' : 'PDF'),
           pageCount: d.pageCount,
           currentPage: d.currentPage,
           fileSizeBytes: d.fileSizeBytes,
@@ -399,6 +401,7 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
           .map((d) => ({
             id: d.id,
             title: d.title,
+            format: d.format || (/\.(md|markdown|mdown)$/i.test(d.filePath) ? 'MARKDOWN' : 'PDF'),
             pageCount: d.pageCount,
             currentPage: d.currentPage,
             fileSizeBytes: d.fileSizeBytes,
@@ -410,7 +413,7 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
-  // 3. Download a PDF from PC -> Android (streaming pipeline with safe FD cleanup on abort)
+  // 3. Download a PDF or Markdown (.md) from PC -> Android (streaming pipeline with safe FD cleanup on abort)
   if (req.method === 'GET' && pathname === '/api/pdf') {
     const titleParam = (reqUrl.searchParams.get('title') || '').trim().toLowerCase();
     const idParam = (reqUrl.searchParams.get('id') || '').trim();
@@ -420,18 +423,22 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
         (titleParam && d.title.trim().toLowerCase() === titleParam),
     );
     if (!match || !match.filePath || !fs.existsSync(match.filePath)) {
-      sendJson(res, 404, { error: 'No se encontró ese archivo PDF en la PC.' });
+      sendJson(res, 404, { error: 'No se encontró ese documento en la PC.' });
       return;
     }
     try {
       const stat = fs.statSync(match.filePath);
+      const isMd = match.format === 'MARKDOWN' || /\.(md|markdown|mdown)$/i.test(match.filePath);
+      const ext = isMd ? '.md' : '.pdf';
+      const contentType = isMd ? 'text/markdown; charset=utf-8' : 'application/pdf';
       res.writeHead(200, {
-        'Content-Type': 'application/pdf',
+        'Content-Type': contentType,
         'Content-Length': stat.size,
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(match.title)}.pdf"`,
+        'X-Lumen-Format': isMd ? 'MARKDOWN' : 'PDF',
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(match.title)}${ext}"`,
         'Cache-Control': 'no-store',
       });
-      lastPeerEvent = `PDF enviado a ${remoteIp}: ${match.title}`;
+      lastPeerEvent = `${isMd ? 'Markdown' : 'PDF'} enviado a ${remoteIp}: ${match.title}`;
       await pipeline(fs.createReadStream(match.filePath), res);
     } catch {
       // Ignore client abort mid-stream
@@ -439,10 +446,16 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
-  // 4. Upload a PDF from Android -> PC (streaming directly to disk — zero RAM bloat)
+  // 4. Upload a PDF or Markdown (.md) from Android -> PC (streaming directly to disk — zero RAM bloat)
   if (req.method === 'POST' && pathname === '/api/pdf') {
     const rawTitle = (reqUrl.searchParams.get('title') || 'Documento_WiFi').trim();
-    const cleanTitle = rawTitle.replace(/\.pdf$/i, '').trim() || 'Documento_WiFi';
+    const formatParam = (reqUrl.searchParams.get('format') || '').trim().toUpperCase();
+    const reqMime = String(req.headers['content-type'] || '').toLowerCase();
+    const isMd =
+      formatParam === 'MARKDOWN' ||
+      reqMime.includes('markdown') ||
+      /\.(md|markdown|mdown)$/i.test(rawTitle);
+    const cleanTitle = rawTitle.replace(/\.(pdf|md|markdown|mdown)$/i, '').trim() || 'Documento_WiFi';
     try {
       const existing = cachedDocs.find(
         (d) => d.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
@@ -453,27 +466,30 @@ async function handleHttpRequest(req: http.IncomingMessage, res: http.ServerResp
         return;
       }
 
-      const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '_')}_${Date.now().toString(36)}.pdf`;
+      const ext = isMd ? '.md' : '.pdf';
+      const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '_')}_${Date.now().toString(36)}${ext}`;
       const destPath = path.join(getManagedPdfsDir(), safeFile);
       const byteLength = await streamRequestToFile(req, destPath, MAX_PDF_UPLOAD_BYTES);
-      if (byteLength < 100) {
+      const minValidBytes = isMd ? 1 : 60;
+      if (byteLength < minValidBytes) {
         fs.rmSync(destPath, { force: true });
-        sendJson(res, 400, { error: 'Archivo PDF vacío o inválido.' });
+        sendJson(res, 400, { error: 'Archivo recibido vacío o inválido.' });
         return;
       }
 
-      lastPeerEvent = `PDF recibido desde ${remoteIp}: ${cleanTitle}`;
+      lastPeerEvent = `${isMd ? 'Markdown' : 'PDF'} recibido desde ${remoteIp}: ${cleanTitle}`;
       const win = getMainWindowRef();
       if (win && !win.isDestroyed()) {
         win.webContents.send('lumen:wifi-pdf-received', {
           filePath: destPath,
           title: cleanTitle,
+          format: isMd ? 'MARKDOWN' : 'PDF',
           fileSizeBytes: byteLength,
           openNow: reqUrl.searchParams.get('open') === '1',
           pageIndex: Number.parseInt(reqUrl.searchParams.get('page') || '0', 10) || 0,
         });
       }
-      sendJson(res, 200, { ok: true, title: cleanTitle, fileSizeBytes: byteLength });
+      sendJson(res, 200, { ok: true, title: cleanTitle, format: isMd ? 'MARKDOWN' : 'PDF', fileSizeBytes: byteLength });
     } catch (err) {
       if (!res.headersSent) {
         sendJson(res, 500, { error: (err as Error).message });

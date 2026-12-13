@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import com.lumenpdf.reader.markdown.MarkdownEngine
+import com.lumenpdf.reader.markdown.MarkdownPdfConverter
 import com.lumenpdf.reader.model.AnnotationStroke
 import com.lumenpdf.reader.model.PdfBookmark
 import com.lumenpdf.reader.model.PdfCollection
@@ -105,6 +107,7 @@ class LumenRepository(
     uri: Uri,
     collectionId: String? = null,
     forceLocalCopy: Boolean = false,
+    mimeHint: String? = null,
   ): Result<PdfDocumentRecord> = withContext(Dispatchers.IO) {
     runCatching {
       val uriString = uri.toString()
@@ -124,7 +127,52 @@ class LumenRepository(
       }
 
       val (displayName, reportedSize) = queryUriMetadata(uri)
+      val mime = runCatching { context.contentResolver.getType(uri).orEmpty() }.getOrDefault("")
+      val combinedMime = "$mime ${mimeHint.orEmpty()}"
+      val isMd = MarkdownEngine.isMarkdownFileName(displayName) ||
+        MarkdownEngine.isMarkdownFileName(uriString) ||
+        combinedMime.contains("markdown", ignoreCase = true)
+
       val id = UUID.randomUUID().toString()
+
+      if (isMd) {
+        val dest = File(localPdfDir, "$id.md")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+          FileOutputStream(dest).use { output ->
+            input.copyTo(output, bufferSize = 32 * 1024)
+          }
+        } ?: throw IllegalStateException("No se pudo leer el archivo Markdown seleccionado.")
+
+        val rawMd = dest.readText(Charsets.UTF_8)
+        val parsed = MarkdownEngine.parse(rawMd)
+        val cleanMdTitle = displayName
+          .replace(Regex("""\.(md|markdown|mdown)$""", RegexOption.IGNORE_CASE), "")
+          .trim()
+          .ifEmpty { parsed.frontmatter.title ?: "Documento Markdown" }
+
+        runCatching {
+          MarkdownPdfConverter.saveMarkdownThumbnail(cleanMdTitle, rawMd, getThumbnailFile(id))
+        }
+
+        val now = System.currentTimeMillis()
+        val mdRecord = PdfDocumentRecord(
+          id = id,
+          title = cleanMdTitle,
+          sourceUri = uriString,
+          localCopyPath = dest.absolutePath,
+          format = "MARKDOWN",
+          collectionId = collectionId,
+          pageCount = parsed.virtualPageCount,
+          currentPage = 0,
+          fileSizeBytes = dest.length().takeIf { it > 0L } ?: reportedSize,
+          isFavorite = false,
+          addedAt = now,
+          lastOpenedAt = now,
+        )
+        db.insertDocument(mdRecord)
+        refreshLibrary()
+        return@runCatching mdRecord
+      }
 
       var localCopyFile: File? = null
       if (!hasPersistableGrant || forceLocalCopy || uri.scheme != "content") {
@@ -223,7 +271,11 @@ class LumenRepository(
       } else {
         val name = child.name.orEmpty()
         val mime = child.type.orEmpty()
-        if (mime.equals("application/pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)) {
+        if (mime.equals("application/pdf", ignoreCase = true) ||
+          mime.contains("markdown", ignoreCase = true) ||
+          name.endsWith(".pdf", ignoreCase = true) ||
+          MarkdownEngine.isMarkdownFileName(name)
+        ) {
           out.add(child.uri)
         }
       }
@@ -549,18 +601,73 @@ class LumenRepository(
     res
   }
 
-  fun allocateManagedPdfFile(prefix: String): File {
+  suspend fun readMarkdownText(document: PdfDocumentRecord): String = withContext(Dispatchers.IO) {
+    document.localCopyPath?.let { path ->
+      val f = File(path)
+      if (f.exists() && f.canRead()) return@withContext f.readText(Charsets.UTF_8)
+    }
+    val uri = Uri.parse(document.sourceUri)
+    context.contentResolver.openInputStream(uri)?.use { input ->
+      input.bufferedReader(Charsets.UTF_8).readText()
+    } ?: throw IllegalStateException("No se pudo abrir el archivo Markdown.")
+  }
+
+  suspend fun convertMarkdownToLibraryPdf(
+    document: PdfDocumentRecord,
+    rawMarkdown: String,
+  ): Result<PdfDocumentRecord> = withContext(Dispatchers.IO) {
+    runCatching {
+      val newId = UUID.randomUUID().toString()
+      val destPdf = File(localPdfDir, "$newId.pdf")
+      val baseTitle = "${document.title} (PDF)"
+      var finalTitle = baseTitle
+      var suffix = 2
+      while (db.findDocumentByTitle(finalTitle) != null) {
+        finalTitle = "$baseTitle $suffix"
+        suffix++
+      }
+      MarkdownPdfConverter.convertMarkdownToPdfFile(rawMarkdown, document.title, destPdf)
+      val pageCount = inspectAndSaveThumbnail(newId, localFile = destPdf, uri = null).coerceAtLeast(1)
+      val now = System.currentTimeMillis()
+      val record = PdfDocumentRecord(
+        id = newId,
+        title = finalTitle,
+        sourceUri = Uri.fromFile(destPdf).toString(),
+        localCopyPath = destPdf.absolutePath,
+        format = "PDF",
+        collectionId = document.collectionId,
+        pageCount = pageCount,
+        currentPage = 0,
+        fileSizeBytes = destPdf.length(),
+        isFavorite = false,
+        addedAt = now,
+        lastOpenedAt = now,
+      )
+      db.insertDocument(record)
+      refreshLibrary()
+      record
+    }
+  }
+
+  fun allocateManagedPdfFile(prefix: String, isMarkdown: Boolean = false): File {
     val safe = prefix.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "wifi" }
-    return File(localPdfDir, "${safe}_${UUID.randomUUID().toString().take(8)}.pdf")
+    val ext = if (isMarkdown) ".md" else ".pdf"
+    return File(localPdfDir, "${safe}_${UUID.randomUUID().toString().take(8)}$ext")
   }
 
   suspend fun importDownloadedLocalPdf(
     localFile: File,
     title: String,
     initialPage: Int = 0,
+    format: String = "PDF",
   ): Result<PdfDocumentRecord> = withContext(Dispatchers.IO) {
     runCatching {
-      val cleanTitle = title.removeSuffix(".pdf").removeSuffix(".PDF").trim().ifBlank { "Documento Wi-Fi" }
+      val isMd = format.equals("MARKDOWN", ignoreCase = true) || MarkdownEngine.isMarkdownFileName(localFile.name) || MarkdownEngine.isMarkdownFileName(title)
+      val cleanTitle = title
+        .replace(Regex("""\.(pdf|md|markdown|mdown)$""", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .ifBlank { "Documento Wi-Fi" }
+
       db.findDocumentByTitle(cleanTitle)?.let { existing ->
         localFile.delete()
         if (initialPage > 0 && initialPage != existing.currentPage && (existing.pageCount == 0 || initialPage < existing.pageCount)) {
@@ -572,17 +679,29 @@ class LumenRepository(
       }
 
       val id = UUID.randomUUID().toString()
-      val destFile = File(localPdfDir, "$id.pdf")
+      val ext = if (isMd) ".md" else ".pdf"
+      val destFile = File(localPdfDir, "$id$ext")
       if (!localFile.renameTo(destFile)) {
         localFile.copyTo(destFile, overwrite = true)
         localFile.delete()
       }
-      val pageCount = inspectAndSaveThumbnail(id, localFile = destFile, uri = null)
-      if (pageCount == 0) {
-        destFile.delete()
-        throw IllegalStateException("El archivo PDF transferido por Wi-Fi está dañado.")
+
+      val resolvedCount: Int
+      if (isMd) {
+        val rawMd = destFile.readText(Charsets.UTF_8)
+        resolvedCount = MarkdownEngine.parse(rawMd).virtualPageCount
+        runCatching {
+          MarkdownPdfConverter.saveMarkdownThumbnail(cleanTitle, rawMd, getThumbnailFile(id))
+        }
+      } else {
+        val pageCount = inspectAndSaveThumbnail(id, localFile = destFile, uri = null)
+        if (pageCount == 0) {
+          destFile.delete()
+          throw IllegalStateException("El archivo PDF transferido por Wi-Fi está dañado.")
+        }
+        resolvedCount = pageCount.coerceAtLeast(0)
       }
-      val resolvedCount = pageCount.coerceAtLeast(0)
+
       val safePage = if (resolvedCount > 0) initialPage.coerceIn(0, resolvedCount - 1) else 0
       val now = System.currentTimeMillis()
       val record = PdfDocumentRecord(
@@ -590,6 +709,7 @@ class LumenRepository(
         title = cleanTitle,
         sourceUri = Uri.fromFile(destFile).toString(),
         localCopyPath = destFile.absolutePath,
+        format = if (isMd) "MARKDOWN" else "PDF",
         collectionId = null,
         pageCount = resolvedCount,
         currentPage = safePage,
@@ -644,6 +764,7 @@ class LumenRepository(
       title = document.title,
       knownLength = length,
       openStream = { openDocumentInputStreamBlocking(document) },
+      format = if (document.isMarkdown) "MARKDOWN" else "PDF",
       openOnPc = openOnPc,
       pageIndex = pageIndex,
     )

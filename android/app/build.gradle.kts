@@ -12,8 +12,8 @@ android {
     applicationId = "com.lumenpdf.reader"
     minSdk = 23
     targetSdk = 36
-    versionCode = 8
-    versionName = "2.5.1"
+    versionCode = 9
+    versionName = "2.6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -20,6 +20,11 @@ export async function pickWatchedFolder(): Promise<string | null> {
   return res.filePaths[0];
 }
 
+function isWatchedDocFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith('.pdf') || lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.mdown');
+}
+
 export function scanFoldersForPdfs(folders: string[], maxPerFolder = 150): WatchedPdfInfo[] {
   const found: WatchedPdfInfo[] = [];
   for (const folder of folders) {
@@ -33,7 +38,7 @@ export function scanFoldersForPdfs(folders: string[], maxPerFolder = 150): Watch
     let count = 0;
     for (const e of entries) {
       if (count >= maxPerFolder) break;
-      if (e.isFile() && e.name.toLowerCase().endsWith('.pdf')) {
+      if (e.isFile() && isWatchedDocFile(e.name)) {
         const full = path.join(folder, e.name);
         try {
           const stat = fs.statSync(full);
@@ -75,7 +80,7 @@ export function setWatchedFolders(folders: string[], getWindow: () => BrowserWin
   for (const folder of unique) {
     try {
       const watcher = fs.watch(folder, { persistent: false }, (_eventType, filename) => {
-        if (!filename || !filename.toLowerCase().endsWith('.pdf')) return;
+        if (!filename || !isWatchedDocFile(filename)) return;
         const full = path.join(folder, filename);
         const existingTimer = debounceTimers.get(full);
         if (existingTimer) clearTimeout(existingTimer);

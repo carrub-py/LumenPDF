@@ -6,7 +6,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/carrub-py/LumenPDF/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Lector, anotador de PDFs y estudio interactivo de mazos Anki (`.apkg` / `.colpkg`) para Android (celulares y tablets) y Windows PC — con sincronización Wi-Fi local y Google Drive.**
+**Lector y anotador de PDFs, documentos Markdown (`.md`) y estudio interactivo de mazos Anki (`.apkg` / `.colpkg`) para Android (celulares y tablets) y Windows PC — con sincronización Wi-Fi local y Google Drive.**
 
 Sin publicidad, sin suscripciones, 100% offline cuando leés o estudiás y diseñado para sesiones largas con cuidado visual.
 
@@ -18,13 +18,20 @@ Descargá la última versión compilada desde **[Releases](https://github.com/ca
 
 | Plataforma | Archivo | Notas |
 | --- | --- | --- |
-| **Android (APK Universal)** | `LumenPDF-v2.5.1-Android-Universal.apk` | Android 6.0 – 16 (`minSdk 23`), celulares y tablets (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) |
-| **Windows PC (Instalador)** | `LumenPDF-v2.5.1-Windows-x64-Setup.exe` | Windows 10 / 11 (x64) — instala con accesos directos y asociación `.pdf`, `.apkg`, `.colpkg` |
-| **Windows PC (Portable)** | `LumenPDF-v2.5.1-Windows-x64-Portable.zip` | Sin instalación — descomprimir y abrir `LumenPDF.exe` |
+| **Android (APK Universal)** | `LumenPDF-v2.6.0-Android-Universal.apk` | Android 6.0 – 16 (`minSdk 23`), celulares y tablets (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) |
+| **Windows PC (Instalador)** | `LumenPDF-v2.6.0-Windows-x64-Setup.exe` | Windows 10 / 11 (x64) — instala con accesos directos y asociación `.pdf`, `.md`, `.markdown`, `.apkg`, `.colpkg` |
+| **Windows PC (Portable)** | `LumenPDF-v2.6.0-Windows-x64-Portable.zip` | Sin instalación — descomprimir y abrir `LumenPDF.exe` |
 
 ---
 
 ## Características principales
+
+### Lector Markdown Nativo Interactivo (`.md` / `.markdown` en PC y Android)
+- **Tipografía rica y 100% offline:** soporte nativo de **tablas GFM**, **bloques de código con resaltado de sintaxis** y botón *Copiar*, **fórmulas matemáticas** (`$...$`, `$$...$$`, `\(...\)`, `\[...\]` con KaTeX en PC y formateador offline en Android), **alertas estilo GitHub** (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`), **listas de tareas interactivas** (`- [ ]` / `- [x]`) y metadatos YAML Frontmatter.
+- **Confort visual, Índice, Búsqueda y Voz TTS:** los mismos 4 temas (*Día, Sepia, Noche y Suave*), ajuste de tamaño de letra (`A- / A+`), índice automático de encabezados (`#`, `##`, `###`), búsqueda interna, notas/marcadores por sección y lectura en voz alta offline.
+- **Convertir a PDF en 1 clic:** transformá cualquier `.md` en un **PDF vectorial paginado A4** dentro de tu biblioteca para subrayarlo o dibujarle encima con el dedo, stylus o mouse.
+- **Markdown → Anki Studio en 1 clic:** extrae flashcards automáticamente desde encabezados `## Pregunta`, pares `Concepto :: Definición`, bloques `P: / R:`, tablas de 2 columnas y huecos Cloze `{{c1::...}}` (o seleccionando cualquier cita).
+- **Sincronización Wi-Fi Local, Drive y asociación `.md`:** abrí archivos `.md` directamente desde el Explorador de Windows o el gestor de archivos de Android, y pasalos entre tu PC y tu tablet/celular por **Wi-Fi Local** continuando exactamente en la misma sección.
 
 ### Anki Studio integrado (PC y Android — `.apkg` / `.colpkg` sin límite de tamaño)
 - **Importación streaming para mazos gigantes:** soporta archivos `.apkg` y `.colpkg` de cualquier tamaño (incluso varios GB), tanto formato clásico (`anki2` / `anki21` + JSON) como formato moderno **Anki 23.10+** (`collection.anki21b` zstd + Protobuf), guardando tarjetas en SQLite en disco y multimedia en caché streaming sin llenar la RAM.
@@ -117,10 +124,10 @@ npm run typecheck
 npm test
 npm run pack:win:all
 ```
-Genera el instalador `desktop/dist-app/LumenPDF-v2.5.1-Windows-x64-Setup.exe` y la versión portable en `desktop/dist-app/win-unpacked/LumenPDF.exe`.
+Genera el instalador `desktop/dist-app/LumenPDF-v2.6.0-Windows-x64-Setup.exe` y la versión portable en `desktop/dist-app/win-unpacked/LumenPDF.exe`.
 
 ### Publicar una nueva versión automáticamente (GitHub Releases)
-Cada vez que subís un tag `v*` (por ejemplo `git tag -a v2.5.1 -m "v2.5.1" && git push origin main --tags`), el workflow [release.yml](.github/workflows/release.yml) compila y prueba Android + Windows PC y publica el Release automáticamente con el APK, el instalador `.exe`, el `.zip` portable y `SHA256SUMS.txt`.
+Cada vez que subís un tag `v*` (por ejemplo `git tag -a v2.6.0 -m "v2.6.0" && git push origin main --tags`), el workflow [release.yml](.github/workflows/release.yml) compila y prueba Android + Windows PC y publica el Release automáticamente con el APK, el instalador `.exe`, el `.zip` portable y `SHA256SUMS.txt`.
 
 *(Opcional — muy recomendado para actualizaciones sin desinstalar en Android: corré `android/scripts/generate-keystore.ps1` una sola vez para generar tu firma fija y cargá los 4 secrets `LUMEN_KEYSTORE_BASE64`, `LUMEN_KEYSTORE_PASSWORD`, `LUMEN_KEY_ALIAS` y `LUMEN_KEY_PASSWORD` en Settings → Secrets).*
 

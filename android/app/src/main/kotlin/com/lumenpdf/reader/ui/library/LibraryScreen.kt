@@ -159,6 +159,10 @@ fun LibraryScreen(
   var docToDelete by remember { mutableStateOf<PdfDocumentRecord?>(null) }
   var collectionToDelete by remember { mutableStateOf<PdfCollection?>(null) }
 
+  val supportedDocMimes = remember {
+    arrayOf("application/pdf", "text/markdown", "text/x-markdown", "text/plain", "application/octet-stream")
+  }
+
   val pdfPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenMultipleDocuments(),
   ) { uris ->
@@ -232,7 +236,7 @@ fun LibraryScreen(
             onSelectCollection = viewModel::selectCollection,
             onNewCollection = { showNewCollectionDialog = true },
             onDeleteCollection = { collectionToDelete = it },
-            onImportPdfs = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+            onImportPdfs = { pdfPickerLauncher.launch(supportedDocMimes) },
             onImportFolder = { folderPickerLauncher.launch(null) },
             onOpenStatsBackup = { showStatsBackupDialog = true },
           )
@@ -261,7 +265,7 @@ fun LibraryScreen(
               viewModel.discoverWifiPcs()
             },
             onOpenStatsBackup = { showStatsBackupDialog = true },
-            onImportPdfs = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+            onImportPdfs = { pdfPickerLauncher.launch(supportedDocMimes) },
             onImportFolder = { folderPickerLauncher.launch(null) },
           )
 
@@ -285,7 +289,7 @@ fun LibraryScreen(
           if (uiState.documents.isEmpty() && !uiState.isImporting) {
             LibraryEmptyState(
               hasSearch = uiState.searchQuery.isNotBlank(),
-              onImportPdfs = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+              onImportPdfs = { pdfPickerLauncher.launch(supportedDocMimes) },
               onImportFolder = { folderPickerLauncher.launch(null) },
               onCreateSample = { viewModel.createSamplePdf(onOpenDocument) },
             )
@@ -590,7 +594,7 @@ private fun TabletSidebar(
     ) {
       Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
       Spacer(Modifier.width(8.dp))
-      Text("Agregar PDFs")
+      Text("Agregar PDF / MD")
     }
 
     Spacer(Modifier.height(8.dp))
@@ -1496,7 +1500,8 @@ private fun PdfGridCard(
 
         Spacer(Modifier.height(4.dp))
         val meta = buildString {
-          if (doc.pageCount > 0) append("Pág. ${doc.currentPage + 1}/${doc.pageCount}")
+          val prefix = if (doc.isMarkdown) "MD • Sec." else "Pág."
+          if (doc.pageCount > 0) append("$prefix ${doc.currentPage + 1}/${doc.pageCount}")
           val sizeStr = AnnotationGeometry.formatFileSize(doc.fileSizeBytes)
           if (sizeStr.isNotEmpty()) {
             if (isNotEmpty()) append(" • ")
@@ -1579,7 +1584,8 @@ private fun PdfListRow(
         )
         Spacer(Modifier.height(4.dp))
         val subtitle = buildString {
-          if (doc.pageCount > 0) append("Pág. ${doc.currentPage + 1} de ${doc.pageCount}")
+          val prefix = if (doc.isMarkdown) "MD • Sec." else "Pág."
+          if (doc.pageCount > 0) append("$prefix ${doc.currentPage + 1} de ${doc.pageCount}")
           val sizeStr = AnnotationGeometry.formatFileSize(doc.fileSizeBytes)
           if (sizeStr.isNotEmpty()) append(" • $sizeStr")
           if (!collectionName.isNullOrBlank()) append(" • $collectionName")

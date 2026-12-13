@@ -522,10 +522,16 @@ class LibraryViewModel(
 
         for (rDoc in targetsToDownload) {
           if (localTitlesLower.contains(rDoc.title.trim().lowercase())) continue
-          val tmpFile = repository.allocateManagedPdfFile("wifi_dl")
+          val isMd = rDoc.format.equals("MARKDOWN", ignoreCase = true)
+          val tmpFile = repository.allocateManagedPdfFile("wifi_dl", isMarkdown = isMd)
           val dl = WifiSyncClient.downloadPdfToFile(cleanHost, port, cleanPin, rDoc.title, tmpFile)
           if (dl.isSuccess) {
-            val imported = repository.importDownloadedLocalPdf(tmpFile, rDoc.title, initialPage = rDoc.currentPage)
+            val imported = repository.importDownloadedLocalPdf(
+              localFile = tmpFile,
+              title = rDoc.title,
+              initialPage = rDoc.currentPage,
+              format = rDoc.format,
+            )
             if (imported.isSuccess) {
               downloadedCount++
               localTitlesLower.add(rDoc.title.trim().lowercase())

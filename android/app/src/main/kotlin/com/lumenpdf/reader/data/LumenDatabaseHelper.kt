@@ -56,7 +56,8 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         is_favorite INTEGER NOT NULL DEFAULT 0,
         added_at INTEGER NOT NULL,
         last_opened_at INTEGER NOT NULL DEFAULT 0,
-        total_read_seconds INTEGER NOT NULL DEFAULT 0
+        total_read_seconds INTEGER NOT NULL DEFAULT 0,
+        format TEXT NOT NULL DEFAULT 'PDF'
       )
       """.trimIndent(),
     )
@@ -160,6 +161,11 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         """.trimIndent(),
       )
     }
+    if (oldVersion < 5) {
+      runCatching {
+        db.execSQL("ALTER TABLE documents ADD COLUMN format TEXT NOT NULL DEFAULT 'PDF'")
+      }
+    }
   }
 
   // --- Collections ---
@@ -214,7 +220,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
       SELECT
         d.id, d.title, d.source_uri, d.local_copy_path, d.collection_id,
         d.page_count, d.current_page, d.file_size_bytes, d.is_favorite,
-        d.added_at, d.last_opened_at, d.total_read_seconds,
+        d.added_at, d.last_opened_at, d.total_read_seconds, d.format,
         (SELECT COUNT(*) FROM strokes s WHERE s.document_id = d.id) AS stroke_cnt,
         (SELECT COUNT(*) FROM sticky_notes n WHERE n.document_id = d.id) AS note_cnt,
         (SELECT COUNT(*) FROM bookmarks b WHERE b.document_id = d.id) AS bm_cnt
@@ -237,9 +243,10 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             addedAt = c.getLong(9),
             lastOpenedAt = c.getLong(10),
             totalReadSeconds = c.getLong(11),
-            strokeCount = c.getInt(12),
-            noteCount = c.getInt(13),
-            bookmarkCount = c.getInt(14),
+            format = c.getString(12) ?: "PDF",
+            strokeCount = c.getInt(13),
+            noteCount = c.getInt(14),
+            bookmarkCount = c.getInt(15),
           ),
         )
       }
@@ -252,7 +259,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
       SELECT
         d.id, d.title, d.source_uri, d.local_copy_path, d.collection_id,
         d.page_count, d.current_page, d.file_size_bytes, d.is_favorite,
-        d.added_at, d.last_opened_at, d.total_read_seconds,
+        d.added_at, d.last_opened_at, d.total_read_seconds, d.format,
         (SELECT COUNT(*) FROM strokes s WHERE s.document_id = d.id) AS stroke_cnt,
         (SELECT COUNT(*) FROM sticky_notes n WHERE n.document_id = d.id) AS note_cnt,
         (SELECT COUNT(*) FROM bookmarks b WHERE b.document_id = d.id) AS bm_cnt
@@ -274,9 +281,10 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         addedAt = c.getLong(9),
         lastOpenedAt = c.getLong(10),
         totalReadSeconds = c.getLong(11),
-        strokeCount = c.getInt(12),
-        noteCount = c.getInt(13),
-        bookmarkCount = c.getInt(14),
+        format = c.getString(12) ?: "PDF",
+        strokeCount = c.getInt(13),
+        noteCount = c.getInt(14),
+        bookmarkCount = c.getInt(15),
       )
     }
   }
@@ -315,6 +323,7 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
       put("added_at", doc.addedAt)
       put("last_opened_at", doc.lastOpenedAt)
       put("total_read_seconds", doc.totalReadSeconds)
+      put("format", if (doc.isMarkdown) "MARKDOWN" else "PDF")
     }
     writableDatabase.insertWithOnConflict("documents", null, values, SQLiteDatabase.CONFLICT_REPLACE)
   }
@@ -808,6 +817,6 @@ class LumenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     private const val DB_NAME = "lumen_pdf.db"
-    private const val DB_VERSION = 4
+    private const val DB_VERSION = 5
   }
 }

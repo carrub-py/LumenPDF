@@ -10,6 +10,9 @@ data object LibraryRoute : NavKey
 data class ReaderRoute(val documentId: String) : NavKey
 
 @Serializable
+data class MarkdownReaderRoute(val documentId: String) : NavKey
+
+@Serializable
 data object AnkiHubRoute : NavKey
 
 @Serializable
